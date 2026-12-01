@@ -5,10 +5,12 @@
 [![npm version](https://img.shields.io/npm/v/open-kimi-ppt-skill)](https://www.npmjs.com/package/open-kimi-ppt-skill)
 [![node](https://img.shields.io/badge/node-%3E%3D18-brightgreen)](https://nodejs.org)
 
-逆向 Kimi Slides 实现的非官方演示文稿 Skill，让 AI Coding Agent 可以创建、编辑、复刻、读取并导出 PPT/PPTX。每次生成默认产出两份文件：可继续编辑的 PPTD 项目，以及嵌入字体、带淡入淡出翻页切换的 PPTX。支持页内元素动画和[预设主题](theme.md)，附带本地浏览器编辑器，可随时手动导出 PPTX。支持 Codex、Claude Code、Cursor、WorkBuddy 等任何兼容 SKILL.md 规范的 Agent。
+逆向 Kimi Slides（对齐 Kimi.app v3.2.30）实现的非官方演示文稿与视觉设计 Skill，让 AI Coding Agent 可以创建、编辑、复刻、质检并导出 PPT/PPTX，以及海报、信息图、社媒配图、架构图、简历、UI 原型等 12 类可编辑视觉设计稿。每次生成默认产出两份文件：可继续编辑的 PPTD 项目，以及嵌字体、带淡入淡出翻页切换的 PPTX（设计稿可直出高分 PNG/JPG）。支持页内元素动画、[预设主题](theme.md)、已有 `.pptx` 原位无损文本编辑（保留 think-cell 与嵌入表格）以及本地离线浏览器编辑器。支持 Codex、Claude Code、Cursor、WorkBuddy 等任何兼容 SKILL.md 规范的 Agent。
 
 > [!IMPORTANT]
 > 本项目通过逆向分析 Kimi Slides Skill、PPTD 格式以及公开网页编辑器的前端行为与通信协议实现，并非 Kimi 或 Moonshot AI 的官方项目，也未获得其认可或支持。项目依赖的公开前端资源和兼容协议可能随 Kimi 更新而失效，仅供学习与研究使用。
+
+全链路核心命令（`check` / `convert` / `export` / `screenshot` / `surgical` / `serve`）已收口到**零 Python 纯 Node.js**，运行时不调用 Python、Pillow、agent-browser 或 Kimi App 的 Rust 原生二进制；跨平台实现仅依赖 OOXML ZIP/XML、YAML、离线 WebAssembly、离线 FA7 图标库与本地 Chromium（仅截图质检和特殊图表/公式浏览器导出需要）。
 
 ## 安装
 
@@ -59,6 +61,40 @@ npx open-kimi-ppt-skill@latest install --target ~/.codex/skills --target ~/.clau
 再执行一次 `npx open-kimi-ppt-skill@latest install -y` 即可覆盖更新；当初用过 `--target` / `--all` 就带上相同参数。更新只替换 Skill 文件，不影响已生成的 PPTD / PPTX 项目。
 
 ## 使用
+
+### 纯 Node 零 Python 核心命令
+
+安装后的 Skill 自带 Node CLI、本地离线编辑器镜像、patched WASM 与运行时依赖，全程不需要 Python：
+
+```bash
+CLI="$HOME/.agents/skills/open-kimi-ppt/bin/open-kimi-ppt-skill.js"
+
+# 1. 校验与确定性自动修复 PPTD
+node "$CLI" check /path/to/deck --level auto
+node "$CLI" check /path/to/deck -p 1,3 -s MissingField,SrcNotFound
+
+# 2. PPTX -> PPTD 转换（遵循 p:sldIdLst 放映顺序，保留主题/表格/图表/备注）
+node "$CLI" convert /path/to/input.pptx -o /path/to/pptd
+
+# 3. 视觉质检截图与像素对比（纯 Node CDP + 浏览器 Canvas，零 Python/Pillow）
+node "$CLI" screenshot /path/to/deck.pptd -o /path/to/deck/.qa-images --force
+node "$CLI" screenshot /path/to/deck.pptd -p 2,5 -o /path/to/deck/.qa-images --force
+node "$CLI" screenshot /path/to/poster.kanva.pptd -o /path/to/out --format png --no-overview --force
+node "$CLI" screenshot /path/to/deck.pptd -o /path/to/out --compare /path/to/ref --threshold 0.02 --diff-out /path/to/diff --force
+
+# 4. 离线导出 PPTX（离线 FA7 图标 + EOT 字体嵌入 + fade 切换 + OPC 校验）
+node "$CLI" export /path/to/deck.pptd -o /path/to/deck.pptx --force
+node "$CLI" export /path/to/deck.pptd -o /path/to/deck.pptx --transition none --no-embed-fonts --force
+
+# 5. 已有 .pptx 原位无损文本编辑（保留 think-cell / 嵌入 Excel / 嵌入字体 / 未改页原始字节）
+node "$CLI" surgical prep /path/to/report.pptx [--slide 4] [--json]
+node "$CLI" surgical edit /path/to/report.pptx --ops /path/to/ops.json --dry-run
+node "$CLI" surgical edit /path/to/report.pptx --ops /path/to/ops.json
+node "$CLI" surgical verify --self /path/to/report.pptx
+node "$CLI" surgical verify --before /path/to/.report.pptx.before.pptx --after /path/to/report.pptx
+```
+
+旧 Python 脚本入口（`check_pptd.py`、`convert_pptx.py`、`export_pptx.py`、`export_images.py`）保留为兼容层，存在 Node 环境时自动转发到上述纯 Node CLI。
 
 ### 让 Agent 生成 PPT
 
@@ -133,30 +169,24 @@ npx open-kimi-ppt-skill serve --port 56000
 
 可写目录需要使用支持 File System Access API 的 Chromium 系浏览器；其他浏览器会回退为只读文件夹上传。按 `Ctrl+C` 停止服务。
 
-### Windows：常驻调试浏览器说明
+### 浏览器发现与自定义 Chromium（`screenshot` / `--browser`）
 
-仅在使用 **视觉质检**（`export_images.py`）或 **`--browser` PPTX**（本地编辑器 UI）时需要。默认 Node WASM 导出不启动浏览器。
+标准 `check`、`convert`、`surgical` 以及默认本地 WASM `export` 仅需 Node.js 18+，**不启动浏览器**。仅在视觉质检截图（`screenshot`）、海报导出图片或使用 `--browser`（含 `heatmap`/`sankey`/`treemap`/`sunburst` 图表或 LaTeX 公式时自动启用）时需要本机 Chromium 系浏览器（Chrome / Edge / Chromium）。
 
-在 Windows 上走浏览器路径时，脚本会自动启动一个**常驻的调试浏览器**。这是有意设计，不是异常进程：
-
-- **为什么需要**：agent-browser 在 Windows 下无法自行启动 Chrome（Chrome 启动器把进程交接给子进程后立即退出，被误判为崩溃），导出只能改为驱动一个外部启动的浏览器。
-- **它是什么**：优先使用本机 Chrome，未安装时回退到 Edge；以 `--remote-debugging-port`（默认 `9337`）和独立配置目录 `%TEMP%\okp-cdp-profile` 启动，窗口定位在屏幕外，不影响日常使用。
-- **为什么常驻**：导出完成后实例保持运行，下次导出会复用同一个实例，而不是每导一次就多一个浏览器进程——设计目标是「最多一个，反复复用」。若想关掉，直接结束该浏览器进程即可，下次导出会自动重新拉起。
-- **想完全自控**：自行以 `--remote-debugging-port=<端口>` 启动浏览器，并把环境变量 `AGENT_BROWSER_CDP` 设为该端口，脚本会优先使用你自己的实例。
-
-macOS / Linux 无此行为，不受影响。
+- 纯 Node CDP 引擎在 macOS / Linux / Windows 上自动发现本机 Chrome / Edge / Chromium 并以无头模式启动，不再依赖 Python 或 `agent-browser`。
+- 如需手动指定浏览器可执行文件路径，设置环境变量 `CHROME_PATH`；如需复用已启动的远程调试浏览器，自行以 `--remote-debugging-port=<端口>` 启动并设置 `AGENT_BROWSER_CDP=<端口>`，CLI 会优先接入该实例。
 
 ## 功能特性
 
-- PPTD 生成：让 Agent 生成完整、可继续编辑的 PPTD 项目，支持从零创作、风格迁移、模板复用、图片/PDF 复刻。
-- 预设主题：内置约 30 套官方同款 design system，点名即可套用；完整列表与预览图见 [theme.md](theme.md)。
-- 元素动画：默认不加。提示词加上「要求带元素入场动画」即可，由 AI 按页编排合适的入场效果。
-- PPTX 生成：默认同步生成 PPTX，自动嵌入字体并写入淡入淡出翻页切换（与页内元素动画是两回事）。
-- 视觉质检：多模态模型在导出 PPTX 前自动导出整份页面图片、拼接总览图逐项核查（变形、遮挡、出界、对比度、排版、文字溢出），问题页面修复后复检，直至全部通过。
-- 在线编辑：通过浏览器查看和编辑本地 PPTD 项目，自动保存，可配置页面切换动画。
-- 手动导出：在编辑器中随时手动导出 PPTX。
-- 格式互转：将现有 PPTX 转换为 PPTD 后继续修改。
-- 安全可控：本地编辑仅在用户明确授权的项目目录内读写文件。
+- **零 Python 纯 Node 全链路**：`check`、`convert`、`export`、`screenshot`、`surgical`、`serve` 均在 macOS / Linux / Windows 上仅凭 Node.js 18+ 运行，不依赖 Python、Pillow、agent-browser 或 Kimi App 原生二进制。
+- **12 类视觉设计体裁**：对齐 Kimi.app v3.2.30 设计系统，除演示文稿外还支持海报、信息图、社媒封面/轮播、架构与机制图、文档/简历、品牌视觉、商品详情、UI 原型、插画、邀请函等可编辑 `.kanva.pptd` 设计资产，支持直出高清 PNG/JPG 或 PPTX。
+- **三层字体体系与离线图标**：内置系统字体、18 款预设 CDN 字体与 Google Fonts 三层字体指南；WASM 导出内置离线 Font Awesome 7 Free 图标解析与本地 EOT（`.fntdata`）字体嵌入。
+- **高保真 PPTX 导出**：默认离线 patched WASM 导出，自动写入符合 `CT_Slide` 规范的淡入淡出翻页切换与 OPC 完整性检查；含 `heatmap`/`sankey`/`treemap`/`sunburst` 图表或 LaTeX 公式的文稿自动切到本地离线浏览器桥接导出。
+- **纯 Node 视觉质检（`screenshot`）**：直接驱动本地离线 neo-ppt 镜像与浏览器 Canvas，零 `~/Downloads` 轮询，支持按页渲染（`-p`）、总览图拼接（`overview.jpg`）、无总览直出（`--no-overview`）、`.pptx` 渲染以及像素级差异对比（`--compare`）。
+- **PPTX 原位无损编辑（`surgical`）**：针对已有 `.pptx` 的文案/数字修改，按 `p:sldIdLst` 放映顺序索引稳定段落 ID，保留 think-cell、嵌入 Excel、嵌入字体及未改动页原始 ZIP 字节不变，支持软换行校验、自动字段保护、编辑锁、隐藏备份与清单精确复放校验。
+- **PPTD 校验与格式互转**：`check` 对齐 14+ 诊断类别、启发式排版/溢出检测与 `--level auto` 确定性修复；`convert` 精准提取放映顺序、主题色映射、母版背景、合并单元格、自定义路径、连接线箭头、图表与演讲者备注。
+- **预设主题与元素动画**：内置约 30 套官方同款 preset（点名即可套用，见 [theme.md](theme.md)）；提示词要求「带元素入场动画」时自动编排页内动画。
+- **在线编辑与安全可控**：通过本地浏览器编辑 PPTD 并自动保存，仅在用户授权目录内读写。
 
 ## 为什么选 open-kimi-ppt
 
@@ -236,7 +266,7 @@ deck/
 - 浏览器只在用户主动授权后读取完整 PPTD 项目目录。
 - 保存回调只允许修改 `.pptd` 和 `.page` 文件，并拒绝绝对路径与 `..` 路径越界。
 - 默认编辑与 PPTX / 图片导出使用本地 neo-ppt 镜像 + patched WASM，**不依赖** `www.kimi.com`；远程图片、字体若被文稿引用仍可能从对应服务器加载。
-- 视觉质检（`export_images.py`）与 `--browser` 路径驱动的是同一套本地编辑器（需本机 Chromium），不再访问公开 Kimi 站。
+- 视觉质检（`screenshot`）与 `--browser` 路径通过纯 Node CDP 驱动同一套本地离线编辑器（需本机 Chromium/Chrome/Edge），不再访问公开 Kimi 站；旧 `export_pptx.py`/`export_images.py` 仅作为转发兼容入口。
 - 本项目不会提供或注入 Kimi 登录令牌，也不会访问用户的 Kimi 私有文稿。
 
 ## 本地开发

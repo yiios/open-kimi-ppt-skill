@@ -22,24 +22,36 @@
         window.INJECT_ENV = Object.assign({}, window.INJECT_ENV, { theme: "light" });
         document.documentElement.classList.remove("dark");
         document.documentElement.classList.add("light");
-        // Completely offline: block cloud APIs early
+        // Offline-first: block cloud business APIs while allowing font & icon CDNs
+        const allowed = [
+          /^https?:\/\/statics\.kimi\.ai\/neo-design-static\/(?:p-font|g-font)\//i,
+          /^https?:\/\/fonts\.googleapis\.com\//i,
+          /^https?:\/\/fonts\.gstatic\.com\//i,
+          /^https?:\/\/statics\.moonshot\.cn\/kimi-ppt\/font-awesome\//i,
+        ];
         const blocked = [
           /\/apiv2\//,
           /www\.kimi\.com/,
-          /kimi\.ai/,
+          /(?:^|\/\/)([^/]*\.)?kimi\.ai(?:\/|$)/,
           /slides\.kimi\./,
           /gator\.volces\.com/,
           /volces\.com/,
           /byteimg\.com\/obj\/.*log/,
           /\/list$/,
           /accounts\.google\.com/,
-          /googleapis\.com/,
+          /(?:^|\/\/)(?!fonts\.)[^/]*googleapis\.com/,
           /docs\.google\.com/,
         ];
+        const isBlocked = (url) => {
+          if (!url) return false;
+          const text = String(url);
+          if (allowed.some((re) => re.test(text))) return false;
+          return blocked.some((re) => re.test(text));
+        };
         const nativeFetch = window.fetch.bind(window);
         window.fetch = function (input, init) {
           const url = typeof input === "string" ? input : input && input.url;
-          if (url && blocked.some((re) => re.test(String(url)))) {
+          if (isBlocked(url)) {
             return Promise.resolve(
               new Response(JSON.stringify({ signature: "offline-bypass", algorithm: "Ed25519", offline: true }), {
                 status: 200,
@@ -56,7 +68,7 @@
         };
         const XS = XMLHttpRequest.prototype.send;
         XMLHttpRequest.prototype.send = function () {
-          if (this.__ndUrl && blocked.some((re) => re.test(String(this.__ndUrl)))) {
+          if (isBlocked(this.__ndUrl)) {
             Object.defineProperty(this, "status", { value: 200 });
             Object.defineProperty(this, "responseText", { value: '{"offline":true}' });
             this.onload && this.onload();

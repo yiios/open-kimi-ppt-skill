@@ -4,18 +4,15 @@
  *
  * What this does:
  *   1. Load a PPTD project from disk (manifest + pages + media)
- *   2. Resolve images to bytes
- *   3. Optionally request an export signature from Kimi API (or use --no-sign)
- *   4. Call the official WASM writer: exportPPTDToPPTXBytes(pptd, options, signature)
- *   5. Write .pptx
- *
- * Image ZIP export (pixel screenshots) still needs a DOM renderer; use --images
- * with Playwright against a local static render, or keep using official editor for QA shots.
+ *   2. Resolve images to bytes & resolve Font Awesome 7 Free icons offline
+ *   3. Optionally embed local EOT (.fntdata) & custom TTF fonts (--embed-fonts)
+ *   4. Optionally request an export signature from Kimi API (or use --no-sign)
+ *   5. Call the official WASM writer: exportPPTDToPPTXBytes(pptd, options, signature)
+ *   6. Write .pptx
  *
  * Usage:
  *   node export-pptd.mjs <projectDirOr.pptd> -o out.pptx
- *   node export-pptd.mjs ./xiaomi-yu7 -o yu7.pptx --cookie "session=..."
- *   node export-pptd.mjs ./xiaomi-yu7 -o yu7.pptx --no-sign   # may fail inside WASM if signature is verified
+ *   node export-pptd.mjs ./xiaomi-yu7 -o yu7.pptx --no-sign --embed-fonts
  *
  * Env:
  *   KIMI_COOKIE   auth cookie string for /apiv2/utils/v1/signatures
@@ -26,50 +23,120 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { createRequire } from 'node:module';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const require = createRequire(import.meta.url);
-
-// ---------- minimal YAML (enough for PPTD) via dynamic import of yaml if present ----------
-async function loadYaml() {
-  try {
-    const yaml = await import('yaml');
-    return yaml.parse;
-  } catch {
-    try {
-      const yaml = require('js-yaml');
-      return (s) => yaml.load(s);
-    } catch {
-      // fallback: python3 + PyYAML
-      return (text) => {
-        const { spawnSync } = require('node:child_process');
-        const r = spawnSync(
-          'python3',
-          ['-c', 'import sys,yaml,json; print(json.dumps(yaml.safe_load(sys.stdin.read()), ensure_ascii=False))'],
-          { input: text, encoding: 'utf8', maxBuffer: 50 * 1024 * 1024 },
-        );
-        if (r.status !== 0) throw new Error('python yaml failed: ' + (r.stderr || r.stdout));
-        return JSON.parse(r.stdout);
-      };
-    }
-  }
-}
 
 /** Canonical patched WASM lives in the editor mirror; skill install copies it here. */
 const CANONICAL_WASM_NAME = 'pptd_wasm_bg-DPPWdROu.wasm';
+
+/**
+ * Bundled local EOT (.fntdata) catalog aligned with editor/neo-ppt/fonts/fnt/
+ * and ThumbnailSlide font definitions (`typeface` matches embedded EOT FamilyName).
+ */
+const LOCAL_FONT_CATALOG = [
+  { file: 'Liter.fntdata', typeface: 'Liter', aliases: ['Liter'] },
+  {
+    file: 'HedvigLettersSans.fntdata',
+    typeface: 'Hedvig Letters Sans',
+    aliases: ['HedvigLettersSans', 'Hedvig Letters Sans'],
+  },
+  { file: 'Oranienbaum.fntdata', typeface: 'Oranienbaum', aliases: ['Oranienbaum'] },
+  {
+    file: 'QuattrocentoSans.fntdata',
+    typeface: 'Quattrocento Sans',
+    aliases: ['QuattrocentoSans', 'Quattrocento Sans'],
+  },
+  {
+    file: 'SortsMillGoudy.fntdata',
+    typeface: 'Sorts Mill Goudy',
+    aliases: ['SortsMillGoudy', 'Sorts Mill Goudy'],
+  },
+  { file: 'Unna.fntdata', typeface: 'Unna', aliases: ['Unna'] },
+  {
+    file: 'LuckiestGuy.fntdata',
+    typeface: 'Luckiest Guy',
+    aliases: ['LuckiestGuy', 'Luckiest Guy'],
+  },
+  { file: 'Coda.fntdata', typeface: 'Coda', aliases: ['Coda'] },
+  { file: 'Jersey15.fntdata', typeface: 'Jersey 15', aliases: ['Jersey15', 'Jersey 15'] },
+  {
+    file: 'PressStart2P.fntdata',
+    typeface: 'Press Start 2P',
+    aliases: ['PressStart2P', 'Press Start 2P'],
+  },
+  {
+    file: 'Jersey20Charted.fntdata',
+    typeface: 'Jersey 20 Charted',
+    aliases: ['Jersey20Charted', 'Jersey 20 Charted'],
+  },
+  {
+    file: 'MiSans.fntdata',
+    typeface: 'MiSans',
+    aliases: ['MiSans', 'Mi Sans', 'MiSans LC'],
+  },
+];
+
+const LOCAL_FONT_BY_ALIAS = new Map();
+for (const entry of LOCAL_FONT_CATALOG) {
+  for (const alias of entry.aliases) {
+    LOCAL_FONT_BY_ALIAS.set(alias.toLowerCase(), entry);
+  }
+}
+
+/**
+ * Resolve an asset located under package root in either:
+ * - Installed skill layout: `<skillRoot>/scripts/local-export/export-pptd.mjs` (2 levels up)
+ * - Repo / npm package layout: `<repoRoot>/skills/open-kimi-ppt/scripts/local-export/export-pptd.mjs` (4 levels up)
+ */
+function resolvePackageAsset(...segments) {
+  const candidates = [
+    path.resolve(__dirname, '..', '..', ...segments),
+    path.resolve(__dirname, '..', '..', '..', '..', ...segments),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  return null;
+}
+
+// ---------- YAML 1.2 ----------
+async function loadYaml() {
+  const yaml = await import('yaml');
+  return yaml.parse;
+}
+
+async function loadFaIconsModule() {
+  const modPath = resolvePackageAsset('lib', 'pptx', 'fa-icons.mjs');
+  if (!modPath) {
+    throw new Error('Offline icon resolver missing: lib/pptx/fa-icons.mjs');
+  }
+  return import(pathToFileURL(modPath).href);
+}
+
+async function loadEotModule() {
+  const modPath = resolvePackageAsset('lib', 'pptx', 'eot.mjs');
+  if (!modPath) {
+    throw new Error('EOT encoder missing: lib/pptx/eot.mjs');
+  }
+  return import(pathToFileURL(modPath).href);
+}
 
 function resolveDefaultWasmPath() {
   const candidates = [
     path.join(__dirname, 'pptd_wasm_bg.wasm'), // installed skill copy
     path.join(__dirname, CANONICAL_WASM_NAME),
-    // monorepo / npm package: scripts/local-export → package root
-    path.join(__dirname, '..', '..', '..', '..', 'editor', 'neo-ppt', 'assets', CANONICAL_WASM_NAME),
-  ];
+    resolvePackageAsset('editor', 'neo-ppt', 'assets', CANONICAL_WASM_NAME),
+  ].filter(Boolean);
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) return candidate;
   }
   return candidates[0];
+}
+
+function stripPptdExt(fileName) {
+  if (/\.kanva\.pptd$/i.test(fileName)) return fileName.replace(/\.kanva\.pptd$/i, '');
+  if (/\.pptd$/i.test(fileName)) return fileName.replace(/\.pptd$/i, '');
+  return fileName;
 }
 
 // ---------- CLI ----------
@@ -92,6 +159,7 @@ function parseArgs(argv) {
     else if (x === '--origin') args.origin = a.shift();
     else if (x === '--no-sign') args.noSign = true;
     else if (x === '--embed-fonts') args.embedFonts = true;
+    else if (x === '--no-embed-fonts') args.embedFonts = false;
     else if (x === '--transition') args.transition = a.shift();
     else if (x === '--wasm') args.wasmPath = a.shift();
     else if (x === '-h' || x === '--help') args.help = true;
@@ -105,8 +173,8 @@ function parseArgs(argv) {
 // ---------- PPTD project load ----------
 function findManifest(input) {
   const p = path.resolve(input);
-  if (fs.statSync(p).isFile() && p.endsWith('.pptd')) return p;
-  const files = fs.readdirSync(p).filter((f) => f.endsWith('.pptd'));
+  if (fs.statSync(p).isFile() && p.toLowerCase().endsWith('.pptd')) return p;
+  const files = fs.readdirSync(p).filter((f) => f.toLowerCase().endsWith('.pptd'));
   if (files.length === 1) return path.join(p, files[0]);
   if (files.length === 0) throw new Error(`No .pptd in ${p}`);
   throw new Error(`Multiple .pptd in ${p}: ${files.join(', ')}`);
@@ -173,6 +241,485 @@ function ensureViewBox(shape, size) {
   return { ...shape, viewBox: size };
 }
 
+// ---------- icon resolve (offline FA7 Free, matching exportPPTXWasm Wt) ----------
+async function resolveIcons(pptd) {
+  const iconTargets = [];
+  for (const page of pptd.pages ?? []) {
+    const elements = page.elements ?? [];
+    for (let i = 0; i < elements.length; i += 1) {
+      if (elements[i]?.elementType === 'icon') {
+        iconTargets.push({ elements, index: i, element: elements[i] });
+      }
+    }
+  }
+  if (iconTargets.length === 0) return 0;
+
+  const { resolveFaIcon } = await loadFaIconsModule();
+  let resolvedCount = 0;
+  for (const target of iconTargets) {
+    const el = target.element;
+    const fill = el.fill ?? { type: 'solid', color: '#000000' };
+    if (el.path && el.viewBox) {
+      target.elements[target.index] = { ...el, fill };
+      resolvedCount += 1;
+      continue;
+    }
+    const icon = resolveFaIcon(el.iconName);
+    if (icon) {
+      target.elements[target.index] = {
+        ...el,
+        fill,
+        path: icon.path,
+        viewBox: icon.viewBox,
+      };
+      resolvedCount += 1;
+    } else {
+      console.warn(`[warn] unknown icon: ${el.iconName}`);
+      target.elements[target.index] = { ...el, fill };
+    }
+  }
+  return resolvedCount;
+}
+
+// ---------- font scanning & embedding (--embed-fonts) ----------
+function cleanFontToken(token) {
+  return String(token || '')
+    .trim()
+    .replace(/^['"]|['"]$/g, '')
+    .trim();
+}
+
+function extractInlineFontFamilies(htmlText) {
+  if (typeof htmlText !== 'string' || !htmlText) return [];
+  const found = [];
+  const re = /font-family\s*:\s*([^;'"]+|'[^']+'|"[^"]+")/gi;
+  let m;
+  while ((m = re.exec(htmlText)) !== null) {
+    for (const part of m[1].split(',')) {
+      const cleaned = cleanFontToken(part);
+      if (cleaned) found.push(cleaned);
+    }
+  }
+  return found;
+}
+
+function addFontFamilyValue(val, targetSet) {
+  if (!val) return;
+  if (typeof val === 'string') {
+    for (const part of val.split(',')) {
+      const cleaned = cleanFontToken(part);
+      if (cleaned) targetSet.add(cleaned);
+    }
+  } else if (typeof val === 'object') {
+    if (typeof val.latin === 'string') addFontFamilyValue(val.latin, targetSet);
+    if (typeof val.ea === 'string') addFontFamilyValue(val.ea, targetSet);
+  }
+}
+
+function collectUsedFontNames(pptd) {
+  const names = new Set();
+
+  // Theme textStyles & tableStyles
+  for (const style of Object.values(pptd.theme?.textStyles ?? {})) {
+    addFontFamilyValue(style?.fontFamily, names);
+  }
+  for (const tblStyle of Object.values(pptd.theme?.tableStyles ?? {})) {
+    if (!tblStyle || typeof tblStyle !== 'object') continue;
+    for (const key of ['cellStyle', 'firstRowStyle', 'lastRowStyle', 'firstColumnStyle', 'lastColumnStyle']) {
+      addFontFamilyValue(tblStyle[key]?.fontFamily, names);
+    }
+    if (Array.isArray(tblStyle.bodyStyles)) {
+      for (const bodyStyle of tblStyle.bodyStyles) {
+        addFontFamilyValue(bodyStyle?.fontFamily, names);
+      }
+    }
+  }
+
+  const visitTextContent = (content) => {
+    if (!content || typeof content !== 'object') return;
+    addFontFamilyValue(content.fontFamily, names);
+    if (typeof content.style === 'string' && content.style.startsWith('$')) {
+      const themed = pptd.theme?.textStyles?.[content.style.slice(1)];
+      addFontFamilyValue(themed?.fontFamily, names);
+    }
+    for (const inlineName of extractInlineFontFamilies(content.text)) {
+      names.add(inlineName);
+    }
+  };
+
+  for (const page of pptd.pages ?? []) {
+    for (const el of page.elements ?? []) {
+      if (!el || typeof el !== 'object') continue;
+      if (el.elementType === 'text') {
+        visitTextContent(el.content);
+      } else if (el.elementType === 'table') {
+        for (const row of el.rows ?? []) {
+          if (!Array.isArray(row)) continue;
+          for (const cell of row) {
+            if (!cell || typeof cell !== 'object') continue;
+            visitTextContent(cell.content);
+            addFontFamilyValue(cell.fontFamily, names);
+            if (typeof cell.textStyle === 'string' && cell.textStyle.startsWith('$')) {
+              const themed = pptd.theme?.textStyles?.[cell.textStyle.slice(1)];
+              addFontFamilyValue(themed?.fontFamily, names);
+            }
+            for (const inlineName of extractInlineFontFamilies(cell.text)) {
+              names.add(inlineName);
+            }
+          }
+        }
+      } else if (el.elementType === 'chart') {
+        addFontFamilyValue(el.fontFamily, names);
+        addFontFamilyValue(el.options?.fontFamily, names);
+        addFontFamilyValue(el.title?.fontFamily, names);
+        addFontFamilyValue(el.legend?.fontFamily, names);
+        addFontFamilyValue(el.dataLabels?.fontFamily, names);
+        addFontFamilyValue(el.xAxis?.label?.fontFamily, names);
+        addFontFamilyValue(el.yAxis?.label?.fontFamily, names);
+        addFontFamilyValue(el.spokeAxis?.label?.fontFamily, names);
+      }
+    }
+  }
+
+  return names;
+}
+
+function rewriteFontFamilyToken(token, aliasToTypeface) {
+  const cleaned = cleanFontToken(token);
+  return aliasToTypeface.get(cleaned.toLowerCase()) ?? cleaned;
+}
+
+function rewriteFontFamilyField(val, aliasToTypeface) {
+  if (!val) return val;
+  if (typeof val === 'string') {
+    return val
+      .split(',')
+      .map((part) => rewriteFontFamilyToken(part, aliasToTypeface))
+      .join(', ');
+  }
+  if (typeof val === 'object') {
+    const out = { ...val };
+    if (typeof out.latin === 'string') out.latin = rewriteFontFamilyField(out.latin, aliasToTypeface);
+    if (typeof out.ea === 'string') out.ea = rewriteFontFamilyField(out.ea, aliasToTypeface);
+    return out;
+  }
+  return val;
+}
+
+function rewriteInlineHtmlFonts(htmlText, aliasToTypeface) {
+  if (typeof htmlText !== 'string' || !htmlText) return htmlText;
+  return htmlText.replace(/font-family\s*:\s*([^;'"]+|'[^']+'|"[^"]+")/gi, (full, rawList) => {
+    const rewritten = rawList
+      .split(',')
+      .map((part) => rewriteFontFamilyToken(part, aliasToTypeface))
+      .join(', ');
+    return full.replace(rawList, rewritten);
+  });
+}
+
+function normalizeLocalEmbeddedTypefaces(pptd, aliasToTypeface) {
+  if (aliasToTypeface.size === 0) return;
+
+  for (const style of Object.values(pptd.theme?.textStyles ?? {})) {
+    if (style?.fontFamily) style.fontFamily = rewriteFontFamilyField(style.fontFamily, aliasToTypeface);
+  }
+  for (const tblStyle of Object.values(pptd.theme?.tableStyles ?? {})) {
+    if (!tblStyle || typeof tblStyle !== 'object') continue;
+    for (const key of ['cellStyle', 'firstRowStyle', 'lastRowStyle', 'firstColumnStyle', 'lastColumnStyle']) {
+      if (tblStyle[key]?.fontFamily) {
+        tblStyle[key].fontFamily = rewriteFontFamilyField(tblStyle[key].fontFamily, aliasToTypeface);
+      }
+    }
+    if (Array.isArray(tblStyle.bodyStyles)) {
+      for (const bodyStyle of tblStyle.bodyStyles) {
+        if (bodyStyle?.fontFamily) {
+          bodyStyle.fontFamily = rewriteFontFamilyField(bodyStyle.fontFamily, aliasToTypeface);
+        }
+      }
+    }
+  }
+
+  const rewriteContent = (content) => {
+    if (!content || typeof content !== 'object') return;
+    if (content.fontFamily) content.fontFamily = rewriteFontFamilyField(content.fontFamily, aliasToTypeface);
+    if (content.text) content.text = rewriteInlineHtmlFonts(content.text, aliasToTypeface);
+  };
+
+  for (const page of pptd.pages ?? []) {
+    for (const el of page.elements ?? []) {
+      if (!el || typeof el !== 'object') continue;
+      if (el.elementType === 'text') {
+        rewriteContent(el.content);
+      } else if (el.elementType === 'table') {
+        for (const row of el.rows ?? []) {
+          if (!Array.isArray(row)) continue;
+          for (const cell of row) {
+            if (!cell || typeof cell !== 'object') continue;
+            rewriteContent(cell.content);
+            if (cell.fontFamily) cell.fontFamily = rewriteFontFamilyField(cell.fontFamily, aliasToTypeface);
+            if (cell.text) cell.text = rewriteInlineHtmlFonts(cell.text, aliasToTypeface);
+          }
+        }
+      } else if (el.elementType === 'chart') {
+        if (el.fontFamily) el.fontFamily = rewriteFontFamilyField(el.fontFamily, aliasToTypeface);
+        if (el.options?.fontFamily) el.options.fontFamily = rewriteFontFamilyField(el.options.fontFamily, aliasToTypeface);
+      }
+    }
+  }
+}
+
+function isGoogleFontsCssUrl(src) {
+  try {
+    const u = new URL(src);
+    return u.hostname === 'fonts.googleapis.com' && u.searchParams.has('family');
+  } catch {
+    return false;
+  }
+}
+
+async function fetchWithTimeout(url, init = {}, timeoutMs = 10_000) {
+  return fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+}
+
+// TrueType-capable User-Agent so Google Fonts CSS2 serves raw `.ttf` (`format('truetype')`) URLs.
+const GOOGLE_FONTS_TTF_USER_AGENT =
+  'Mozilla/5.0 (Linux; U; Android 2.2; en-us) AppleWebKit/533.1 (KHTML, like Gecko) Version/4.0 Mobile Safari/533.1';
+
+function classifyGoogleFontUrl(url, format = '') {
+  const lowerUrl = String(url || '').toLowerCase();
+  const lowerFmt = String(format || '').toLowerCase().trim();
+  const pathPart = lowerUrl.split(/[?#]/)[0];
+
+  if (
+    lowerFmt === 'woff' ||
+    lowerFmt === 'woff2' ||
+    lowerFmt === 'svg' ||
+    /\.(?:woff2?|svg)$/.test(pathPart)
+  ) {
+    return null;
+  }
+  if (
+    /\.(?:ttf|otf)$/.test(pathPart) ||
+    lowerFmt === 'truetype' ||
+    lowerFmt === 'opentype'
+  ) {
+    return 1;
+  }
+  if (/\.(?:eot|fntdata)$/.test(pathPart) || lowerFmt === 'embedded-opentype') {
+    return 2;
+  }
+  // Extensionless non-WOFF/WOFF2 font URL (e.g. Google's `/l/font?kit=...` EOT endpoint)
+  return 3;
+}
+
+function extractGoogleFontUrl(cssText) {
+  const candidates = [];
+  const urlRe =
+    /url\(\s*(['"]?)(https?:\/\/[^)'"\s]+)\1\s*\)(?:\s*format\(\s*(['"]?)([^)'"]+)\3\s*\))?/gi;
+  const blockRe = /@font-face\s*\{([\s\S]*?)\}/gi;
+  let blockMatch;
+  while ((blockMatch = blockRe.exec(cssText)) !== null) {
+    const block = blockMatch[1];
+    const weightMatch = /font-weight\s*:\s*(\d+)(?:\s+(\d+))?/i.exec(block);
+    const minWeight = weightMatch ? Number.parseInt(weightMatch[1], 10) : 400;
+    const maxWeight = weightMatch?.[2] ? Number.parseInt(weightMatch[2], 10) : minWeight;
+    const weightDist =
+      400 >= minWeight && 400 <= maxWeight
+        ? 0
+        : Math.min(Math.abs(minWeight - 400), Math.abs(maxWeight - 400));
+    const styleMatch = /font-style\s*:\s*([a-z]+)/i.exec(block);
+    const style = styleMatch ? styleMatch[1].toLowerCase() : 'normal';
+    const rangeMatch = /unicode-range\s*:\s*([^;]+)/i.exec(block);
+    const subsetRank = !rangeMatch
+      ? 0
+      : /u\+0{0,3}(?:0|20)(?:[-,\s]|$)/i.test(rangeMatch[1])
+        ? 1
+        : 2;
+
+    urlRe.lastIndex = 0;
+    let urlMatch;
+    while ((urlMatch = urlRe.exec(block)) !== null) {
+      const tier = classifyGoogleFontUrl(urlMatch[2], urlMatch[4] || '');
+      if (tier === null) continue;
+      candidates.push({ url: urlMatch[2], tier, style, weightDist, subsetRank });
+    }
+  }
+
+  if (candidates.length > 0) {
+    candidates.sort((a, b) => {
+      if (a.tier !== b.tier) return a.tier - b.tier;
+      const aNorm = a.style === 'normal' ? 0 : 1;
+      const bNorm = b.style === 'normal' ? 0 : 1;
+      if (aNorm !== bNorm) return aNorm - bNorm;
+      if (a.weightDist !== b.weightDist) return a.weightDist - b.weightDist;
+      return a.subsetRank - b.subsetRank;
+    });
+    return candidates[0].url;
+  }
+
+  const loose = [];
+  urlRe.lastIndex = 0;
+  let match;
+  while ((match = urlRe.exec(cssText)) !== null) {
+    const tier = classifyGoogleFontUrl(match[2], match[4] || '');
+    if (tier !== null) loose.push({ url: match[2], tier });
+  }
+  loose.sort((a, b) => a.tier - b.tier);
+  return loose.length > 0 ? loose[0].url : null;
+}
+
+async function fetchGoogleFontTtf(cssUrl) {
+  const res = await fetchWithTimeout(
+    cssUrl,
+    {
+      headers: {
+        'User-Agent': GOOGLE_FONTS_TTF_USER_AGENT,
+        Accept: 'text/css,*/*;q=0.1',
+      },
+    },
+    12_000,
+  );
+  if (!res.ok) {
+    throw new Error(`HTTP ${res.status} fetching Google Fonts CSS`);
+  }
+  const cssText = await res.text();
+  const fontUrl = extractGoogleFontUrl(cssText);
+  if (!fontUrl) {
+    throw new Error('No TTF/OTF/EOT font URL found in Google Fonts CSS');
+  }
+  const fontRes = await fetchWithTimeout(fontUrl, {}, 15_000);
+  if (!fontRes.ok) {
+    throw new Error(`HTTP ${fontRes.status} fetching Google Font binary`);
+  }
+  return new Uint8Array(await fontRes.arrayBuffer());
+}
+
+async function resolveFonts(pptd, projectRoot) {
+  const fontsDir = resolvePackageAsset('editor', 'neo-ppt', 'fonts', 'fnt');
+  const usedNames = collectUsedFontNames(pptd);
+
+  // Track which customFonts have local file paths overriding bundled presets.
+  const localCustomFontFamilies = new Set();
+  for (const cf of pptd.customFonts ?? []) {
+    if (cf?.family && typeof cf.src === 'string' && !/^https?:\/\//i.test(cf.src)) {
+      localCustomFontFamilies.add(cf.family.toLowerCase());
+    }
+  }
+
+  const fonts = [];
+  const customFonts = [];
+  const embeddedTypefaces = new Set();
+  const embeddedCustomFamilies = new Set();
+  const aliasToTypeface = new Map();
+
+  // 1. Load matching bundled local EOT (.fntdata) files from editor/neo-ppt/fonts/fnt/
+  const loadLocalPreset = (entry) => {
+    if (!fontsDir || embeddedTypefaces.has(entry.typeface)) return false;
+    const fntPath = path.join(fontsDir, entry.file);
+    if (!fs.existsSync(fntPath)) return false;
+    const data = new Uint8Array(fs.readFileSync(fntPath));
+    fonts.push({ typeface: entry.typeface, data });
+    embeddedTypefaces.add(entry.typeface);
+    for (const alias of entry.aliases) {
+      if (alias !== entry.typeface) {
+        aliasToTypeface.set(alias.toLowerCase(), entry.typeface);
+      }
+    }
+    return true;
+  };
+
+  for (const name of usedNames) {
+    if (localCustomFontFamilies.has(name.toLowerCase())) continue;
+    const preset = LOCAL_FONT_BY_ALIAS.get(name.toLowerCase());
+    if (preset) loadLocalPreset(preset);
+  }
+
+  // 2. Resolve declared manifest customFonts (local .ttf/.fntdata or remote p-font / Google Fonts)
+  const declaredCustom = Array.isArray(pptd.customFonts) ? pptd.customFonts : [];
+  let ttfToEot = null;
+  const ensureEot = async () => {
+    if (!ttfToEot) {
+      const mod = await loadEotModule();
+      ttfToEot = mod.ttfToEot;
+    }
+    return ttfToEot;
+  };
+
+  for (const cf of declaredCustom) {
+    const family = typeof cf?.family === 'string' ? cf.family.trim() : '';
+    const src = typeof cf?.src === 'string' ? cf.src.trim() : '';
+    if (!family || !src) continue;
+
+    // If this is a remote p-font URL that matches one of our 12 bundled local .fntdata files,
+    // prefer the instant 100% offline local .fntdata!
+    if (/^https?:\/\//i.test(src) && !isGoogleFontsCssUrl(src)) {
+      const preset = LOCAL_FONT_BY_ALIAS.get(family.toLowerCase());
+      if (preset && fontsDir && fs.existsSync(path.join(fontsDir, preset.file))) {
+        loadLocalPreset(preset);
+        continue;
+      }
+    }
+
+    if (isGoogleFontsCssUrl(src)) {
+      const parsedFamily = new URL(src).searchParams.get('family')?.split(':')[0]?.trim() || family;
+      if (embeddedCustomFamilies.has(parsedFamily)) continue;
+      try {
+        const rawBytes = await fetchGoogleFontTtf(src);
+        const encode = await ensureEot();
+        const eotBytes = encode(rawBytes, { preferredFamily: parsedFamily, familyName: parsedFamily });
+        customFonts.push({ family: parsedFamily, data: eotBytes });
+        embeddedCustomFamilies.add(parsedFamily);
+      } catch (err) {
+        console.warn(`[warn] custom font "${family}" skipped (Google Fonts offline/error): ${err.message}`);
+      }
+      continue;
+    }
+
+    if (embeddedTypefaces.has(family)) continue;
+
+    if (/^https?:\/\//i.test(src)) {
+      try {
+        const res = await fetchWithTimeout(src, {}, 15_000);
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`);
+        }
+        const rawBytes = new Uint8Array(await res.arrayBuffer());
+        const encode = await ensureEot();
+        const eotBytes = encode(rawBytes, { preferredFamily: family });
+        // Note: pptd-wasm only embeds options.customFonts for fonts.googleapis.com URLs;
+        // passing p-font / direct TTF fonts via options.fonts embeds them reliably in ppt/fonts/.
+        fonts.push({ typeface: family, data: eotBytes });
+        embeddedTypefaces.add(family);
+      } catch (err) {
+        console.warn(`[warn] custom font "${family}" skipped (network error): ${err.message}`);
+      }
+      continue;
+    }
+
+    // Local relative font file (.ttf / .otf / .fntdata)
+    try {
+      const localPath = path.resolve(projectRoot, src.replace(/^file:\/\/+/, '').replace(/\\/g, '/'));
+      if (!fs.existsSync(localPath)) {
+        console.warn(`[warn] missing local custom font "${family}": ${src}`);
+        continue;
+      }
+      const rawBytes = new Uint8Array(fs.readFileSync(localPath));
+      const encode = await ensureEot();
+      const eotBytes = encode(rawBytes, { preferredFamily: family });
+      fonts.push({ typeface: family, data: eotBytes });
+      embeddedTypefaces.add(family);
+    } catch (err) {
+      console.warn(`[warn] custom font "${family}" encode failed: ${err.message}`);
+    }
+  }
+
+  // Align PPTD fontFamily aliases (e.g. HedvigLettersSans -> Hedvig Letters Sans)
+  // with the embedded local .fntdata FamilyName so PowerPoint resolves them accurately.
+  normalizeLocalEmbeddedTypefaces(pptd, aliasToTypeface);
+
+  return { fonts, customFonts };
+}
+
 // ---------- image resolve (official Bt + Ht) ----------
 function collectImageSrcs(pptd) {
   const set = new Set();
@@ -222,13 +769,18 @@ async function resolveImages(pptd, projectRoot) {
             ? Buffer.from(m[3], 'base64')
             : Buffer.from(decodeURIComponent(m[3]));
         } else {
-          const res = await fetch(src);
-          if (!res.ok) {
-            console.warn(`[warn] image fetch failed ${res.status}: ${src}`);
+          try {
+            const res = await fetchWithTimeout(src, {}, 15_000);
+            if (!res.ok) {
+              console.warn(`[warn] image fetch failed ${res.status}: ${src}`);
+              return;
+            }
+            ext = extFromSrc(src, res.headers.get('content-type') || '');
+            bytes = Buffer.from(await res.arrayBuffer());
+          } catch (err) {
+            console.warn(`[warn] image fetch failed: ${src} (${err.message})`);
             return;
           }
-          ext = extFromSrc(src, res.headers.get('content-type') || '');
-          bytes = Buffer.from(await res.arrayBuffer());
         }
       } else {
         // local relative to project root
@@ -594,10 +1146,11 @@ Options:
   -o, --output PATH     output .pptx
   --cookie STRING       Kimi session cookie for signature API
   --origin URL          default https://www.kimi.com
-  --no-sign             skip signature request (WASM may reject)
+  --no-sign             skip signature request (works with patched local WASM)
   --transition fade|none
   --wasm PATH           path to patched pptd_wasm (default: resolve from editor mirror)
-  --embed-fonts         reserved (font embedding needs font blobs)
+  --embed-fonts         embed used local EOT (.fntdata) and custom TTF fonts
+  --no-embed-fonts      disable font embedding
 
 Env: KIMI_COOKIE, KIMI_ORIGIN`);
     process.exit(args.help ? 0 : 1);
@@ -608,18 +1161,31 @@ Env: KIMI_COOKIE, KIMI_ORIGIN`);
   const projectRoot = path.dirname(manifestPath);
   const output =
     args.output ||
-    path.join(projectRoot, path.basename(manifestPath, '.pptd') + '.offline.pptx');
+    path.join(projectRoot, `${stripPptdExt(path.basename(manifestPath))}.offline.pptx`);
 
-  console.log('[1/5] load PPTD', manifestPath);
+  console.log('[1/6] load PPTD', manifestPath);
   let pptd = await loadProject(manifestPath, parseYaml);
 
-  console.log('[2/5] resolve images');
-  // deep clone so we can rewrite src
+  console.log('[2/6] resolve images & icons');
+  // deep clone so we can rewrite src/icons/fonts safely
   pptd = JSON.parse(JSON.stringify(pptd));
   const images = await resolveImages(pptd, projectRoot);
-  console.log(`      ${Object.keys(images).length} image(s)`);
+  const iconCount = await resolveIcons(pptd);
+  console.log(`      ${Object.keys(images).length} image(s), ${iconCount} icon(s)`);
 
-  console.log('[3/5] signature');
+  console.log('[3/6] resolve fonts');
+  let fonts = [];
+  let customFonts = [];
+  if (args.embedFonts) {
+    const resolved = await resolveFonts(pptd, projectRoot);
+    fonts = resolved.fonts;
+    customFonts = resolved.customFonts;
+    console.log(`      ${fonts.length} embedded font(s), ${customFonts.length} Google custom font(s)`);
+  } else {
+    console.log('      font embedding disabled');
+  }
+
+  console.log('[4/6] signature');
   let signature = '';
   const payloadForSign = JSON.stringify(pptd);
   if (args.noSign) {
@@ -633,7 +1199,7 @@ Env: KIMI_COOKIE, KIMI_ORIGIN`);
     console.log('      got signature, length', signature.length);
   }
 
-  console.log('[4/5] load WASM', args.wasmPath);
+  console.log('[5/6] load WASM', args.wasmPath);
   if (!fs.existsSync(args.wasmPath)) {
     throw new Error(
       `patched WASM not found: ${args.wasmPath}\n` +
@@ -643,10 +1209,10 @@ Env: KIMI_COOKIE, KIMI_ORIGIN`);
   }
   const { exportPPTDToPPTXBytes } = await loadWasmExporter(args.wasmPath);
 
-  console.log('[5/5] export PPTX');
+  console.log('[6/6] export PPTX');
   const options = {
-    fonts: [],
-    customFonts: [],
+    fonts,
+    customFonts,
     images,
     fileName: path.basename(output),
     slideTransition: {

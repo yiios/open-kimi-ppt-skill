@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Export a PPTD project as page images through the local neo-ppt mirror for visual QA.
+"""Compatibility entry point for rendering a PPTD/PPTX project as page images.
 
-Reuses the localhost local-editor host from export_pptx.py (no www.kimi.com), chooses
-图片 in the export dialog, captures the images ZIP, unzips it, and stitches all pages
-into a single overview image that a multimodal model can review.
+Preferred path: delegates directly to the zero-Python Node.js CLI
+(`bin/open-kimi-ppt-skill.js screenshot`). Legacy Python helpers remain intact
+below for backward compatibility and unit tests.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from export_pptx import (
     ensure_agent_browser,
     find_download,
     find_manifest,
+    find_node_cli,
     log,
     ref_by_name,
     run_command,
@@ -387,11 +388,11 @@ def export_images(
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Export a PPTD project as page images via the local neo-ppt editor, unzip "
-            "them, and stitch an overview image for visual QA."
+            "Render a PPTD or PPTX project as page images and stitch an overview image "
+            "for visual QA (delegates to the Node.js CLI when available)."
         )
     )
-    parser.add_argument("input", type=Path, help=".pptd manifest or project directory")
+    parser.add_argument("input", type=Path, help=".pptd manifest, project directory, or .pptx file")
     parser.add_argument(
         "--output",
         "-o",
@@ -399,9 +400,46 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         help="output directory (default: <project>/.qa-images)",
     )
     parser.add_argument(
+        "--page",
+        "--pages",
+        "-p",
+        dest="page",
+        help="pages to render, e.g. 1,3 or 2-5",
+    )
+    parser.add_argument(
+        "--format",
+        choices=("png", "jpg"),
+        help="output image format: png or jpg",
+    )
+    parser.add_argument(
+        "--scale",
+        type=float,
+        help="render scale factor (default: 2)",
+    )
+    parser.add_argument(
+        "--no-overview",
+        action="store_true",
+        help="skip stitching overview.jpg",
+    )
+    parser.add_argument(
+        "--compare",
+        type=Path,
+        help="reference screenshot directory for pixel-diff comparison",
+    )
+    parser.add_argument(
+        "--threshold",
+        type=float,
+        help="pixel-diff ratio threshold when --compare is used",
+    )
+    parser.add_argument(
+        "--diff-out",
+        type=Path,
+        help="directory to write diff images when --compare is used",
+    )
+    parser.add_argument(
         "--keep-browser-raw",
         action="store_true",
-        help="also keep the downloaded images ZIP beside the overview",
+        help="also keep the downloaded images ZIP beside the overview (legacy fallback)",
     )
     parser.add_argument(
         "--force",
@@ -411,8 +449,40 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def delegate_to_node_cli(args: argparse.Namespace) -> Optional[int]:
+    if args.keep_browser_raw:
+        return None
+    node = shutil.which("node")
+    cli = find_node_cli()
+    if not node or cli is None:
+        return None
+    command = [node, str(cli), "screenshot", str(args.input)]
+    if args.output is not None:
+        command.extend(["-o", str(args.output)])
+    if args.page:
+        command.extend(["-p", str(args.page)])
+    if args.format:
+        command.extend(["--format", args.format])
+    if args.scale is not None:
+        command.extend(["--scale", str(args.scale)])
+    if args.no_overview:
+        command.append("--no-overview")
+    if args.compare is not None:
+        command.extend(["--compare", str(args.compare)])
+    if args.threshold is not None:
+        command.extend(["--threshold", str(args.threshold)])
+    if args.diff_out is not None:
+        command.extend(["--diff-out", str(args.diff_out)])
+    if args.force:
+        command.append("--force")
+    return subprocess.call(command)
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
+    delegated = delegate_to_node_cli(args)
+    if delegated is not None:
+        return delegated
     try:
         manifest = find_manifest(args.input)
         output = args.output or manifest.parent / ".qa-images"

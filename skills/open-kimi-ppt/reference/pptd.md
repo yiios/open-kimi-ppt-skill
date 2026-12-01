@@ -1,41 +1,30 @@
 # PPTD Format Specification
 
-PPTD (PPT-DSL) is a YAML abstraction layer for PowerPoint presentations, used to describe, generate, and edit slides in an AI-friendly way, with lossless bidirectional conversion to and from PPTX
+PPTD is a YAML-format design DSL for describing, generating, and editing design deliverables (presentations, posters, infographics, etc.) in an AI-friendly way; it supports lossless bidirectional conversion with PPTX and can also be exported as images
 
----
-
-## Conventions in This Document
-- Uses **TS interfaces** to describe structures, with **field tables** and **minimal YAML examples** to aid understanding
-- **Default values** are annotated in TS end-of-line comments as `// default: X`. X may be a literal (`1` / `"top"` / `[0, 0]`) or a descriptive phrase (`not applied` / `not shown` / `falls back along the inheritance chain` / `auto-adapts to chart size`, etc.)
-- **Constraints** are annotated in TS end-of-line comments or below the TS block as `// constraint: ...`, uniformly using interval or inequality notation (`[0, 1]` / `> 0`) or textual descriptions
 ---
 
 ## 1. Global Conventions
 
 ### Syntax
-- Uses **YAML 1.2** syntax
+- Uses YAML 1.2 syntax
 - For special characters such as `:`, `#`, `{`, `}`, the value must be wrapped in quotes or written with a block scalar instead
-- For fields with many special characters such as `content.text`, a block scalar (`|`) should be used as its own block, to prevent content like `style="..."` from being parsed incorrectly
+> For fields with many special characters such as `content.text`, a block scalar (`|`) should be used as its own block, to prevent content like `style="..."` from being parsed incorrectly
 
 ### Coordinate System and Units
-- All geometry and size units are **px**; the origin `(0, 0)` is the top-left corner of the page
+- Dimensions use px; at 72 PPI, 1px = 1pt. The origin `(0, 0)` is the top-left corner of the page
 - Default presentation sizes: 16:9 → `[960, 540]`; 4:3 → `[720, 540]`. Default poster sizes: 16:9 → `[1280, 720]`; 9:16 → `[720, 1280]`; 4:3 → `[1280, 960]`; 3:4 → `[960, 1280]`; 1:1 → `[1080, 1080]`
-- This specification defines 1px = 1pt (i.e., `fontSize: 18` is 18pt in PPTX)
-- Element stacking order is determined by the order of the `Page.elements` array; the later an element, the higher its layer
 
 ### Style Priority and Default Values
 
-For property values that conflict, the first source with a value is found by searching the following priorities from top to bottom; when none of the levels is set, fall back to the default values at the end of that section.
-
-> The following rule applies to all subsections of this section: `lineHeight` (a multiple) and `lineHeightPx` (fixed px) are mutually exclusive; when both are set, `lineHeightPx` takes precedence.
+For conflicting property values, search the following sources in order from top to bottom; when none of the levels is set, fall back to the default values.
 
 #### 1. Text Styles Inside a Text Box
 
-**Priority chain:**
 1. Rich-text semantic tags such as `<u>`, `<sup>`, `<strong>` in [Text.content.text](#textcontent)
 2. Inline properties set in `<span style="...">`
 3. Paragraph properties set in `<p style="...">`
-4. **Style fields set directly on [Text.content](#textcontent)** (distinct from the theme style referenced by `style`; including `color`, `fontSize`, `fontFamily`, `bold`, `italic`, `backgroundColor`, `lineHeight`, `lineHeightPx`, `letterSpacing`, `marginTop`)
+4. Style fields set directly on [Text.content](#textcontent) (distinct from the theme style referenced by `style`; including `color`, `fontSize`, `fontFamily`, `bold`, `italic`, `backgroundColor`, `lineHeight`, `lineHeightPx`, `letterSpacing`, `marginTop`)
 5. The [TextStyleConfig](#textstyleconfig) theme style referenced by [Text.content.style](#textcontent)
 6. Default values:
 
@@ -54,12 +43,11 @@ For property values that conflict, the first source with a value is found by sea
 
 #### 2. Table Cell Styles
 
-**Priority chain:**
 1. Rich-text semantic tags such as `<u>`, `<sup>`, `<strong>` in [Cell.text](#cell)
 2. Inline properties set in `<span style="...">`
 3. Paragraph properties set in `<p style="...">`
 4. [Cell](#cell) inline fields
-5. The [TextStyleConfig](#textstyleconfig) referenced by [Cell.textStyle](#cell) (**applies only to text fields**; does not include `fill` / `border` / `align`)
+5. The [TextStyleConfig](#textstyleconfig) referenced by [Cell.textStyle](#cell) (applies only to text fields; does not include `fill` / `border` / `align`)
 6. Position-category styles of [TableStyleConfig](#tablestyleconfig)
    - On row vs column conflicts, [TableStyleConfig.rowOverColumn](#tablestyleconfig) decides the winner; default `true` = row wins
    - Row categories: `TableStyleConfig.firstRowStyle` / `TableStyleConfig.lastRowStyle`
@@ -86,28 +74,26 @@ For property values that conflict, the first source with a value is found by sea
 
 #### 3. Chart Styles
 
-Charts involve multiple kinds of styles (series body colors, fonts, data labels, axis/legend visibility, etc.), each with its own independent priority chain, explained below.
-
 **3.1 Series body color priority chain:**
-1. A series' explicit `fill` / `lineColor` / `areaColor` (field names differ per type; see [Color Mechanism](#52-color-mechanism))
+1. A series' explicit `fill` / `lineColor` / `areaColor` (field names vary by type; see the corresponding series definitions)
 2. The same-named field for the corresponding type in [Chart.seriesDefaults](#seriesdefaults)
-3. The [Theme.colors](#theme) theme color cycle (colors are picked in the order the series appear in the array)
+3. The renderer's built-in 10-color chart palette (colors are picked in the order the corresponding type's series, slices, or nodes appear, then cycle from the beginning after 10 colors)
 
-> [scatter](#scatter) is an exception: marker color resolves as `marker.fill > series.fill > theme color cycle`; marker.border likewise takes precedence over series.border.
+> The built-in palette, in order, is: `#1783FE`, `#67B8A6`, `#C9A869`, `#8A84C7`, `#8C98A8`, `#5E9CF4`, `#7AB5D7`, `#B08A9C`, `#333333`, `#DCDCDC`.
 >
-> For each type's specific color fields, derivation rules, and role mappings, see [§5.2 Color Mechanism](#52-color-mechanism).
+> [scatter](#scatter) is an exception: marker color resolves as `marker.fill > series.fill > built-in 10-color chart palette`; marker.border likewise takes precedence over series.border.
 
 **3.2 Font priority chain:**
 1. Sub-component `fontFamily` ([TitleConfig](#titleconfig) / [LegendConfig](#legendconfig) / [DataLabelConfig](#datalabelconfig) / [AxisConfig.label](#axisconfig) / [SpokeAxisConfig.label](#spokeaxisconfig))
 2. [Chart.fontFamily](#chart)
-3. Theme default ([Theme](#theme) or the PPTX master font)
+3. Theme default ([Theme](#theme)); falls back to the global default font `MiSans` when unset
 
 **3.3 dataLabels priority chain:**
 1. `series[i].dataLabels`
 2. [Chart.dataLabels](#chart) (global default)
 3. Not shown (equivalent to `show: false`)
 
-> Sub-fields follow a **one-level shallow merge**: `series.dataLabels` only overrides the sub-fields it explicitly provides; unprovided ones fall back from [Chart.dataLabels](#chart); if neither provides them, the per-type default applies (see [dataLabels.content value quick reference](#55-datalabelscontent-value-quick-reference)).
+> Sub-fields follow a **one-level shallow merge**: `series.dataLabels` only overrides the sub-fields it explicitly provides; unprovided ones fall back from [Chart.dataLabels](#chart); if neither provides them, use the default defined by the corresponding series.
 
 **3.4 `seriesDefaults` merge rules:**
 
@@ -154,6 +140,10 @@ project/
    - The `pages` list in `.pptd`: `pages/1_cover.page`
    - Image paths in `.page`: `media/image1.jpg`
 3. **Media supports URLs**: `Image.src`, and the [ImageFill](#fill).src of `background` / `fill`, may be `https://...` (only jpg/jpeg/png/gif supported)
+4. **Two kinds of sources are supported for custom fonts**:
+   - **Preset CDN fonts**: `customFonts[].src` uses `https://statics.kimi.ai/neo-design-static/p-font/<value>.ttf`, where `<value>` is the preset font name (see the "CDN fonts" list in fonts.md); `family` must match `<value>` exactly. Spaces in `src` must be written as `%20`
+   - **Google Fonts**: `customFonts[].src` uses a URL in the format `https://fonts.googleapis.com/css2?family=Noto+Serif+SC`
+   - **System fonts**: the system fonts listed in fonts.md (e.g. 微软雅黑, Arial) can be used directly in `fontFamily` without being declared in `customFonts`
 
 **Main entry is required:** everything must be loaded through the `.pptd` main entry file; a `.page` cannot be passed alone to the `convert`/`check` commands
 
@@ -346,6 +336,8 @@ version: v2
 title: Annual Work Summary
 size: [960, 540]
 customFonts:
+  - family: 得意黑
+    src: "https://statics.kimi.ai/neo-design-static/p-font/得意黑.ttf"
   - family: Noto Serif SC
     src: "https://fonts.googleapis.com/css2?family=Noto+Serif+SC"
 theme:
@@ -461,8 +453,8 @@ interface TableStyleConfig {
 
 ```ts
 interface CustomFont {
-  family: string;  // font family name for use in fontFamily fields
-  src: string;     // Google Fonts CSS URL; format: https://fonts.googleapis.com/css2?family=Noto+Serif+SC; only the default weight is supported — weight selection is not supported
+  family: string;  // font family name for use in fontFamily fields; for preset CDN fonts, family must exactly match the font file name (<value>)
+  src: string;     // two kinds of sources: preset CDN font link https://statics.kimi.ai/neo-design-static/p-font/<value>.ttf; or Google Fonts CSS URL, format: https://fonts.googleapis.com/css2?family=Noto+Serif+SC (only the default weight is supported — weight selection is not supported)
 }
 ```
 
@@ -478,7 +470,7 @@ interface Page {
   background?: Fill;               // default: {type: solid, color: "#FFFFFF"} (white solid fill)
   notes?: string;                  // default: none; speaker notes; plain text
   elements: Element[];             // the later an element, the higher its layer
-  animations?: Animation[];        // default: none; orchestrated in array order; see [Animations](#6-animations)
+  animations?: Animation[];        // default: none; orchestrated in array order
 }
 ```
 
@@ -527,7 +519,6 @@ interface Text extends ElementBase {
   elementType: "text";
   rotation?: number;                  // default: 0; degrees, clockwise rotation
   opacity?: number;                   // default: 1; constraint: [0, 1]
-  flip?: [boolean, boolean];          // default: [false, false]; [horizontal flip, vertical flip]
   content: TextContent;
 }
 ```
@@ -562,18 +553,9 @@ interface TextContent {
 }
 ```
 
-**Examples:**
+**Example:**
 
 ```yaml
-# Basic: theme style + plain text
-- elementId: title-1
-  elementType: text
-  bounds: [100, 50, 760, 80]
-  content:
-    style: "$title"
-    align: [center, middle]
-    text: Annual Work Summary
-
 # Rich text + inline property overrides
 - elementId: body-1
   elementType: text
@@ -586,26 +568,6 @@ interface TextContent {
     text: |
       <p><strong>Key achievement</strong>: completed <span style="color:$primary;">3</span> key projects</p>
       <p style="text-align:right"><span style="font-size:14px; color:#6b7280;">—— FY2024</span></p>
-
-# Text gradient + shadow
-- elementId: hero-text
-  elementType: text
-  bounds: [100, 100, 760, 120]
-  content:
-    align: [center, middle]
-    gradient:
-      type: gradient
-      gradientType: linear
-      angle: 90
-      stops:
-        - {position: 0, color: "$primary"}
-        - {position: 1, color: "$accent"}
-    shadow:
-      blur: 6
-      color: "#00000040"
-      offset: [0, 3]
-    text: |
-      <p><span style="font-size:64px;">FUTURE</span></p>
 ```
 
 #### Rich Text Rules
@@ -691,7 +653,6 @@ content:
     Second line
   ```
   ≡ `<p>First line</p><p>Second line</p>`
-- `<br/>` may be used for a line break within a paragraph, but it is not guaranteed to be preserved on re-conversion after editing. When stable line breaks are needed, use multiple `<p>`.
 
 **LaTeX formulas**
 
@@ -805,7 +766,7 @@ interface Line extends ElementBase {
 > **Constraint:** `points` needs at least 2 points; the first point and the last point are points the curve passes through, the rest are bezier control points; all coordinates must be within `viewBox`.
 > **viewBox vs bounds:** at render time, the viewBox is stretched independently to the bounds size; to keep the line from being stretched out of shape, require `viewBoxW : viewBoxH = bounds.w : bounds.h`.
 
-**Examples:**
+**Example:**
 
 ```yaml
 # Normalized coordinates: from top-left to bottom-right, the two middle points are control points
@@ -814,15 +775,6 @@ interface Line extends ElementBase {
   bounds: [100, 100, 500, 300]
   viewBox: [1, 1]
   points: "0,0 0.2,0 0.8,1 1,1"
-  curve: smooth
-  border: {style: solid, width: 2, color: "$primary"}
-
-# Bezier arc: passes through the start and end points; the two middle points control the bend direction
-- elementId: bezier-arc
-  elementType: line
-  bounds: [50, 200, 860, 100]
-  viewBox: [360, 100]
-  points: "0,80 120,0 240,100 360,20"
   curve: smooth
   border: {style: solid, width: 2, color: "$primary"}
 ```
@@ -941,7 +893,7 @@ interface Table extends ElementBase {
 }
 ```
 
-> **PowerPoint limitation:** native tables cannot be rotated/flipped as a whole; whole-table global opacity including text and borders is also not supported. When whole rotation/flip/opacity is needed, render as an image first and treat it as an [Image](#image-image) element.
+> **Limitation:** tables cannot be rotated/flipped as a whole; whole-table global opacity including text and borders is also not supported.
 
 > **Constraint:** each item of `columnWidths` and `rowHeights` is within `[0, 1]`, and the elements of each sum to 1.
 
@@ -974,27 +926,6 @@ interface Cell {
   rowSpan?: number;                    // default: 1
   colSpan?: number;                    // default: 1
 }
-```
-
-**Basic example (using theme styles):**
-
-```yaml
-- elementId: table-basic
-  elementType: table
-  bounds: [80, 120, 800, 280]
-  columnWidths: [0.3, 0.35, 0.35]
-  rowHeights: [0.33, 0.33, 0.34]
-  style: "$default"
-  rows:
-    - - text: "Metric"
-      - text: "2023"
-      - text: "2024"
-    - - text: "Revenue (100M CNY)"
-      - text: "82.5"
-      - text: "96.3"
-    - - text: "Net profit (100M CNY)"
-      - text: "12.1"
-      - text: "15.8"
 ```
 
 > **Merged-cell rules:** `rowSpan` / `colSpan` declare the merge range; **cells covered by the merged region are omitted from the `rows` array, with no `null` placeholder needed**. For example, after a top-left 2×2 merge, row 0's colSpan=2 covers (0,1), so that row only has two items ((0,0) merged cell + (0,2)); row 1 has (1,0) and (1,1) occupied by the merge, so it only has one item, (1,2).
@@ -1040,7 +971,7 @@ interface Chart extends ElementBase {
   series: SeriesConfig[];                     // required; constraint: length ≥ 1
   seriesDefaults?: SeriesDefaults;            // default: not applied; common defaults grouped by series.type, merged with each series
 
-  // —— Cartesian coordinate system (conditionally effective by series.type, see §5.3) ——
+  // —— Cartesian coordinate system (conditionally effective by series.type; see "Applicability of Chart Top-Level Fields" below) ——
   xAxis?: AxisConfig | AxisConfig[];          // default: auto-adapt to data; in array form, referenced via series[i].xAxisIndex
   yAxis?: AxisConfig | AxisConfig[];          // default: auto-adapt to data; in array form, referenced via series[i].yAxisIndex
   barWidth?: number;                          // default: adaptive; constraint: (0, 1]; bar width / category slot width ratio
@@ -1054,7 +985,7 @@ interface Chart extends ElementBase {
   title?: string | TitleConfig;               // default: no title
   legend?: boolean | LegendConfig;            // default: varies by type (see the default-value table in [LegendConfig](#legendconfig))
   dataLabels?: DataLabelConfig;               // default: not applied; global default, can be overridden by series.dataLabels
-  fontFamily?: FontFamily;                    // default: falls back along the theme/master fonts
+  fontFamily?: FontFamily;                    // default: falls back along the theme fonts
 
   // —— Chart frame (controls the rectangular container of the whole chart element, independent of series colors) ——
   fill?: Fill;                                // default: not applied
@@ -1070,7 +1001,7 @@ type SeriesConfig =
 
 > `fill` / `border` / `shadow` control the **chart element's rectangular frame** (acting on the whole chart container), independent of the series body colors.
 >
-> **PowerPoint limitation:** native charts cannot be rotated/flipped as a whole; there is also no single global opacity property covering "the whole chart including title, axes, legend, labels, and series". When whole rotation/flip/opacity is needed, render as an image first and treat it as an [Image](#image-image) element.
+> **Limitation:** charts cannot be rotated/flipped as a whole; there is also no single global opacity property covering "the whole chart including title, axes, legend, labels, and series".
 
 #### ChartData
 
@@ -1095,10 +1026,12 @@ interface ChartData {
 
 1. **The `fill` type of series**: `Color | GradientFill`; a string is treated as a solid [Color](#color) (HEX8 or a `$xxx` theme reference), an object as [GradientFill](#fill) (with `type: "gradient"`); some types support the `(Color | GradientFill)[]` array form (cycled by slice/node). **Series-level fill does not support [ImageFill](#fill)**.
 2. **Type mixing**: which types a chart's `series[]` may contain is determined by the "series constraint" on the first line of each type's section; the checker validates accordingly.
-3. **Conditionally effective top-level fields**: `xAxis` / `yAxis` / `barWidth` / `barGap` / `categoryGap` / `spokeAxis` are **coordinate-system-level** configurations, conditionally effective based on the `series[].type` set (see [5.3 Applicability of chart top-level fields](#53-applicability-of-chart-top-level-fields) for details).
+3. **Conditionally effective top-level fields**: `xAxis` / `yAxis` / `barWidth` / `barGap` / `categoryGap` / `spokeAxis` are **coordinate-system-level** configurations, conditionally effective based on the `series[].type` set (see [Applicability of Chart Top-Level Fields](#applicability-of-chart-top-level-fields) for details).
 4. **[Color](#color) theme reference scope**: all fields of type `Color` (including every Color position inside nested arrays and objects) support `$xxx` theme references — e.g. `upBars: {fill: "$success"}`, `colorScheme: ["$bg", "$primary"]`, `fill: ["$primary", "$accent"]`.
 5. **Omission semantics of optional object-type fields**: all **object-type** fields marked with `?` (`xAxis` / `yAxis` / `spokeAxis` / `colorScale` / `marker` / `dataLabels`, etc.): when omitted, they are equivalent to an empty configuration `{}` of that object, and all sub-fields take their own default values — i.e., "axes/grids/labels etc. still render by default, just with automatically inferred parameters". This differs from `fill` / `border` / `shadow` of [ElementBase](#elementbase) (where omission means **not applied**).
 
+> **encode naming convention**: Cartesian coordinate systems use `x` / `y`; non-Cartesian coordinate systems use `category` for category fields; sankey uses `source` / `target` for graph-edge endpoints.
+>
 > **bar / waterfall direction**: determined by the axis type — vertical (default) when `xAxis.type === "category"`, horizontal when `yAxis.type === "category"`. `axis.type` is inferred from the data column by default (string → category, number → value); when a numeric column needs to be used as categories (e.g. years), override explicitly with `axis.type: "category"`. In the horizontal case, `encode.x` references the numeric column and `encode.y` the category column, and `numberFormat` is written on the side where the value axis is. For scatter / bubble, both x and y are numeric channels, with no notion of direction.
 
 ---
@@ -1107,7 +1040,7 @@ interface ChartData {
 
 ```ts
 interface TextStyle {
-  color?: Color;            // default: falls back along the inheritance chain (theme text color / PPTX master)
+  color?: Color;            // default: falls back along the inheritance chain (theme text color, ultimately #000000)
   fontSize?: number;        // default: auto-adapts to chart size
   fontFamily?: FontFamily;  // default: falls back along the inheritance chain to Chart.fontFamily or the theme font
 }
@@ -1161,11 +1094,13 @@ interface LegendConfig extends TextStyle {
 ```ts
 interface DataLabelConfig extends TextStyle {
   show?: boolean;                      // default: false
-  content?: "value" | "percentage" | "category";  // default: varies by type (see [5.5 value quick reference](#55-datalabelscontent-value-quick-reference))
+  content?: "value" | "percentage" | "category";  // default: varies by type; see the dataLabels comment of the corresponding series
   numberFormat?: string;               // default: no formatting; Excel number-format string (see below)
 }
 ```
 
+> For each type, see the corresponding series definition for the allowed `content` values and defaults; when a type is given an unsupported value, the checker raises `InvalidValueError`.
+>
 > **numberFormat standard**: takes a subset of Excel number-format strings — `0` (integer) / `0.0` (one decimal) / `0%` (percentage) / `0.0%` (percentage with decimals) / `#,##0` (thousands separator) / `0.0E+00` (scientific notation). Advanced syntax such as `[Red]` color sections, negative sections, and conditional formatting is **not supported**.
 
 #### MarkerConfig
@@ -1245,7 +1180,7 @@ interface LinearSeriesBase {
   width?: number;                                     // default: 2
   marker?: false | MarkerConfig;                      // default: not applied
   nullHandling?: "zero" | "gap" | "connect";          // default: "gap" for line/area, "connect" for radar
-  lineColor?: Color | GradientFill;                   // default: follows the theme color cycle; line color of line / polygon stroke color of area+radar
+  lineColor?: Color | GradientFill;                   // default: cycles through the built-in 10-color chart palette; line color of line / polygon stroke color of area+radar
 }
 ```
 
@@ -1266,7 +1201,7 @@ interface BarSeries {
   yAxisIndex?: number;                 // default: 0; meaningful only when chart.yAxis is an array
   stack?: "value" | "percent";         // default: no stacking; "value" sums directly, "percent" normalizes to 100%
   symbol?: ShapeDef;                   // default: normal rectangular bar; pictographic bar shape definition (see [ShapeDef](#image-image))
-  fill?: Color | GradientFill;         // default: follows the theme color cycle
+  fill?: Color | GradientFill;         // default: cycles through the built-in 10-color chart palette
   border?: Border;                     // default: not applied
   dataLabels?: DataLabelConfig;        // default: not shown; content only takes "value"
 }
@@ -1302,7 +1237,7 @@ interface AreaSeries extends LinearSeriesBase {
   yAxisIndex?: number;                 // default: 0
   stack?: "value" | "percent" | "stream";  // default: no stacking; "stream" = streamgraph (area only)
   areaColor?: Color | GradientFill;    // default: derived from lineColor as semi-transparent
-  dataLabels?: DataLabelConfig;        // default: not shown
+  dataLabels?: DataLabelConfig;        // default: not shown; content only takes "value"
 }
 ```
 
@@ -1322,12 +1257,13 @@ interface ScatterSeries {
   yAxisIndex?: number;                 // default: 0
   dataFilter?: { col: string; value: string | number };  // default: no filtering; optional: group with a long table
   marker?: MarkerConfig;               // default: {shape: "circle"}; constraint: cannot be false
-  fill?: Color | GradientFill;         // default: follows the theme color cycle; serves as the marker's default fill color (marker.fill takes precedence)
+  fill?: Color | GradientFill;         // default: cycles through the built-in 10-color chart palette; serves as the marker's default fill color (marker.fill takes precedence)
   border?: Border;                     // default: not applied; serves as the marker's default border (marker.border takes precedence)
   dataLabels?: DataLabelConfig;        // default: not shown; content only takes "value"
 }
 ```
 
+> Multiple scatter series may use a wide table with missing cells padded by `null`, with each series referencing its own `x` / `y` columns; alternatively, use `dataFilter` to group a long table.
 #### bubble
 
 > **series constraint**: may be freely mixed with `bar / line / area / scatter`.
@@ -1341,7 +1277,7 @@ interface BubbleSeries {
   dataFilter?: { col: string; value: string | number };  // default: no filtering; rows where the col column equals value are used as this series' data
   sizeScale?: "linear" | "sqrt" | "log";  // default: "sqrt"
   sizeRange?: [number, number];        // default: auto-adapts to chart size; bubble radius range in px
-  fill?: Color | GradientFill;         // default: follows the theme color cycle; bubble fill color
+  fill?: Color | GradientFill;         // default: cycles through the built-in 10-color chart palette; bubble fill color
   border?: Border;                     // default: not applied
   dataLabels?: DataLabelConfig;        // default: not shown; content only takes "value"
 }
@@ -1382,7 +1318,7 @@ interface PieSeries {
   encode: { category: string; value: string };  // required
   innerRadius?: number;                // default: 0; constraint: [0, 1]; > 0 = donut
   startAngle?: number;                 // default: 0 (12 o'clock direction)
-  fill?: Color | GradientFill | (Color | GradientFill)[];   // default: follows the theme color cycle; an array cycles by slice
+  fill?: Color | GradientFill | (Color | GradientFill)[];   // default: cycles by slice through the built-in 10-color chart palette; an array cycles by slice
   border?: Border;                     // default: not applied
   dataLabels?: DataLabelConfig;        // default: not shown; content takes "value" | "percentage" | "category", default "value"
 }
@@ -1453,7 +1389,7 @@ interface HeatmapSeries {
 > - `linear`: `colorScheme` length ≥ 2, interpolated between the endpoints;
 > - `diverging`: `colorScheme` length = 3 (low / mid / high); the midpoint is determined by the middle of `domain`, often used in "negative-neutral-positive" scenarios.
 >
-> **Data layout**: the x / y columns are fixed as categories (string); category order on the axes follows first-appearance order in `rows`; (x, y) combinations that do not appear in `rows` are treated as missing cells, rendered transparent (the background color in PPTX). For a complete matrix, explicitly listing all (x, y) combinations and using null for missing values is recommended.
+> **Data layout**: the x / y columns are fixed as categories (string); category order on the axes follows first-appearance order in `rows`; (x, y) combinations that do not appear in `rows` are treated as missing cells, rendered transparent (i.e., the background color). For a complete matrix, explicitly listing all (x, y) combinations and using null for missing values is recommended.
 >
 > heatmap does not use `chart.legend`; it is replaced by `colorbar`; `colorbar: false` turns off the color-scale bar.
 
@@ -1472,7 +1408,7 @@ interface TreemapSeries {
   levels?: number;                     // default: show all levels
   fill?: Color | GradientFill
        | (Color | GradientFill)[]
-       | (Color | GradientFill)[][];   // default: follows the theme color cycle; see "color derivation rules" below
+       | (Color | GradientFill)[][];   // default: cycles through the built-in 10-color chart palette; see "color derivation rules" below
   border?: Border;                     // default: not applied
   dataLabels?: DataLabelConfig;        // default: not shown; content takes "value" | "category", default "category"
 }
@@ -1492,7 +1428,7 @@ interface SunburstSeries {
   type: "sunburst";
   encode: { category: string; value: string; parent?: string };  // required
   levels?: number;                     // default: show all levels
-  fill?: Color | GradientFill | (Color | GradientFill)[];   // default: follows the theme color cycle; an array cycles by top-level node
+  fill?: Color | GradientFill | (Color | GradientFill)[];   // default: cycles by top-level node through the built-in 10-color chart palette; an array cycles by top-level node
   border?: Border;                     // default: not applied
   dataLabels?: DataLabelConfig;        // default: not shown; content takes "value" | "category", default "category"
 }
@@ -1511,9 +1447,9 @@ interface SankeySeries {
     flow: string;                      // flow column
   };
   nodeAlign?: "left" | "right" | "justify";  // default: "justify"
-  fill?: Color | GradientFill                     // default: follows the theme color cycle (colors picked in node topological order)
+  fill?: Color | GradientFill                     // default: cycles through the built-in 10-color chart palette (colors picked in node topological order)
        | (Color | GradientFill)[]                // an array cycles by node
-       | Record<string, Color | GradientFill>;   // mapped by node name; unspecified nodes fall back to the theme color cycle
+       | Record<string, Color | GradientFill>;   // mapped by node name; unspecified nodes fall back to the built-in 10-color chart palette
   border?: Border;                     // default: not applied
   dataLabels?: DataLabelConfig;        // default: not shown; content takes "value" | "category", default "value"
 }
@@ -1525,42 +1461,9 @@ interface SankeySeries {
 
 ---
 
-#### Field Quick Reference
+#### Cross-Type Quick Reference
 
-##### 5.1 Data encode Channels
-
-| type | encode channels |
-|---|---|
-| bar / line / area | `x` + `y` |
-| scatter | `x` + `y` (multi-series use a wide table + null padding) |
-| bubble | `x` + `y` + `size` (multi-series use a wide table + null padding) |
-| candlestick | Candlestick: `x` + `open` + `close` + `low` + `high`; overlay: `x` + `y` |
-| pie | `category` + `value` |
-| radar | `category` + `y` |
-| waterfall | `x` + `y` + optional `isTotal` (bool column) |
-| heatmap | `x` + `y` + `value` |
-| treemap / sunburst | `category` + `value` + optional `parent` |
-| sankey | `source` + `target` + `flow` |
-
-> **Naming convention**: Cartesian coordinate systems (bar/line/area/scatter/bubble/candlestick/waterfall/heatmap) use `x` / `y` for the horizontal/vertical axes; non-Cartesian category fields are uniformly `category` (pie/radar/treemap/sunburst); sankey graph edge endpoints use `source` / `target`.
-
-##### 5.2 Color Mechanism
-
-| type | Color fields | Description |
-|---|---|---|
-| bar | `series[].fill` | Bar body fill color |
-| line | `series[].lineColor` | Line color (no area) |
-| area | `series[].lineColor` + `series[].areaColor` | Stroke color + area color (when the area color is omitted, it is derived from lineColor as semi-transparent) |
-| radar | `series[].lineColor` + `series[].areaColor` | Polygon stroke + fill (same as area) |
-| scatter | `series[].fill` / `marker.fill` | Series level is the marker default color; `marker.fill` takes precedence |
-| bubble | `series[].fill` | Bubble fill color |
-| candlestick | `upBars` / `downBars` (body fill+border) + each overlay series' own `lineColor`/`fill` | The candlestick body maps by up/down; overlay line/bar use their own colors |
-| pie / sunburst / sankey | The single series' `fill` array, cycled by data point/node | Array length cycles and reuses |
-| treemap | The single series' `fill` (single value / 1-D array / 2-D array) | Same as pie etc.; child nodes decrease from the parent along the HSL.L dimension (`L_new = max(0, L_old - 10)`) |
-| heatmap | `series[].colorScheme` + `series[].colorScale` | The gradient color scale maps by value; `linear` interpolates between the endpoints, `diverging` aligns three colors at the midpoint |
-| waterfall | `series[].totalBars` / `increaseBars` / `decreaseBars` | Mapped into three classes — total (total columns) / increase / decrease; does not participate in the theme color cycle |
-
-##### 5.3 Applicability of Chart Top-Level Fields
+##### Applicability of Chart Top-Level Fields
 
 | Top-level field | Applicable series types |
 |---|---|
@@ -1576,7 +1479,7 @@ interface SankeySeries {
 
 > **Axis single-value vs array rules**: a secondary axis is always placed on the **side where the value axis is** — vertical charts use a `yAxis` array + `yAxisIndex`, horizontal charts use an `xAxis` array + `xAxisIndex`. When any series uses `xAxisIndex > 0` / `yAxisIndex > 0`, the corresponding `xAxis` / `yAxis` must be an array (length ≥ max(index) + 1).
 
-##### 5.4 Type-Mixing Compatibility Quick Reference
+##### Type-Mixing Compatibility Quick Reference
 
 ```
 bar / line / area / scatter / bubble may coexist with each other freely; candlestick may only coexist with bar / line / area
@@ -1584,22 +1487,8 @@ bar / line / area / scatter / bubble may coexist with each other freely; candles
 
 > The other 7 types each exclusively own the series array; see the first line of the corresponding section for detailed constraints.
 
-##### 5.5 dataLabels.content Value Quick Reference
 
-| type | Allowed values | Default |
-|---|---|---|
-| bar / line / area / scatter / bubble / radar / heatmap | `value` | `value` |
-| candlestick (overlay series only) | `value` | `value` |
-| pie | `value` / `percentage` / `category` | `value` |
-| waterfall | `value` / `category` | `value` |
-| treemap / sunburst | `value` / `category` | `category` |
-| sankey | `value` / `category` | `value` |
-
-> Writing a value outside this table → the checker raises `InvalidValueError`. The candlestick body itself does not support dataLabels.
-
----
-
-#### Examples
+#### Example
 
 **Bar chart (stacked)**
 
@@ -1625,280 +1514,6 @@ bar / line / area / scatter / bubble may coexist with each other freely; candles
       encode: {x: quarter, y: cost}
       name: Expenses
       fill: "$accent"
-```
-
-**Line chart (multi-series differentiation)**
-
-```yaml
-- elementId: c2
-  elementType: chart
-  bounds: [50, 100, 600, 400]
-  data:
-    cols: [month, actual, target, baseline]
-    rows:
-      - [Jan, 72, 65, 50]
-      - [Feb, 85, 70, 50]
-      - [Mar, null, 78, 50]
-      - [Apr, 90, 82, 50]
-  yAxis: {min: 0, max: 100, gridLine: {color: "#f0f0f0"}}
-  series:
-    - type: line
-      encode: {x: month, y: actual}
-      name: Actual
-      lineColor: "#5470c6"
-      lineStyle: solid
-      width: 3
-      smooth: true
-    - type: line
-      encode: {x: month, y: target}
-      name: Target
-      lineColor: "#ee6666"
-      lineStyle: dash
-      smooth: true
-    - type: line
-      encode: {x: month, y: baseline}
-      name: Baseline
-      lineColor: "#999999"
-      lineStyle: dot
-      width: 1
-      marker: false
-```
-
-**Area chart (stream stacking)**
-
-```yaml
-- elementId: c3
-  elementType: chart
-  bounds: [50, 80, 700, 400]
-  title: Traffic Evolution by Channel
-  data:
-    cols: [week, web, app, partner]
-    rows:
-      - [W1, 200, 120, 80]
-      - [W2, 240, 160, 90]
-      - [W3, 260, 200, 110]
-      - [W4, 280, 240, 130]
-  seriesDefaults:
-    area: {stack: stream}
-  series:
-    - type: area
-      encode: {x: week, y: web}
-      name: Web
-      areaColor: "#5470c6"
-    - type: area
-      encode: {x: week, y: app}
-      name: App
-      areaColor: "#91cc75"
-    - type: area
-      encode: {x: week, y: partner}
-      name: Partner
-      areaColor: "#fac858"
-```
-
-**Bubble chart (multi-series grouping)**
-
-```yaml
-- elementId: c5
-  elementType: chart
-  bounds: [50, 80, 700, 420]
-  title: User Distribution
-  xAxis: {title: Age}
-  yAxis: {title: "Annual income (10K)"}
-  data:
-    cols: [age_s, inc_s, pop_s, age_w, inc_w, pop_w, age_m, inc_m, pop_m]
-    rows:
-      - [22, 5, 120, 28, 12, 380, 45, 40, 180]
-      - [null, null, null, 35, 25, 260, 52, 60, 90]
-  seriesDefaults:
-    bubble:
-      sizeScale: sqrt
-      sizeRange: [8, 48]
-  series:
-    - type: bubble
-      encode: {x: age_s, y: inc_s, size: pop_s}
-      name: Students
-      fill: "#5470c6"
-    - type: bubble
-      encode: {x: age_w, y: inc_w, size: pop_w}
-      name: White-collar
-      fill: "#91cc75"
-    - type: bubble
-      encode: {x: age_m, y: inc_m, size: pop_m}
-      name: Management
-      fill: "#ee6666"
-```
-
-**Candlestick chart (with MA5 overlay line)**
-
-```yaml
-- elementId: c6
-  elementType: chart
-  bounds: [50, 80, 700, 420]
-  title: Stock Price Trend
-  data:
-    cols: [date, open, high, low, close, ma5]
-    rows:
-      - ["2024-01-01", 100, 110, 95, 108, null]
-      - ["2024-01-02", 108, 115, 105, 112, null]
-      - ["2024-01-03", 112, 118, 109, 116, null]
-      - ["2024-01-04", 116, 120, 110, 113, null]
-      - ["2024-01-05", 113, 117, 108, 115, 112.8]
-  yAxis: {title: Price}
-  series:
-    - type: candlestick
-      encode: {x: date, open: open, close: close, low: low, high: high}
-      upBars: {fill: "#ee6666"}
-      downBars: {fill: "#5470c6"}
-    - type: line
-      encode: {x: date, y: ma5}
-      name: MA5
-      smooth: true
-      width: 2
-      lineColor: "#fac858"
-```
-
-**Waterfall chart**
-
-```yaml
-- elementId: c9
-  elementType: chart
-  bounds: [50, 80, 700, 380]
-  title: Cash Flow Waterfall
-  data:
-    cols: [phase, amount, total]
-    rows:
-      - [Opening balance, 500, true]
-      - [Sales revenue, 300, null]
-      - [Operating expenses, -180, null]
-      - [Taxes, -60, null]
-      - [Closing balance, 560, true]
-  series:
-    - type: waterfall
-      encode: {x: phase, y: amount, isTotal: total}
-      totalBars: {fill: "#5470c6"}
-      increaseBars: {fill: "#91cc75"}
-      decreaseBars: {fill: "#ee6666"}
-      dataLabels: {show: true}
-```
-
-**Heatmap**
-
-```yaml
-- elementId: c10
-  elementType: chart
-  bounds: [50, 80, 700, 420]
-  title: User Activity Heatmap
-  data:
-    cols: [hour, day, count]
-    rows:
-      - ["00:00", Mon, 5]
-      - ["00:00", Tue, 8]
-      - ["06:00", Mon, 22]
-      - ["12:00", Mon, 45]
-  series:
-    - type: heatmap
-      encode: {x: hour, y: day, value: count}
-      colorScheme: ["#ffffff", "#5470c6"]
-      colorScale: {domain: [0, 50]}
-```
-
-**Treemap (with hierarchy)**
-
-```yaml
-- elementId: c11
-  elementType: chart
-  bounds: [50, 80, 700, 420]
-  title: Budget Allocation
-  data:
-    cols: [dept, parentDept, budget]
-    rows:
-      - [Engineering, null, 1000]
-      - [Frontend, Engineering, 400]
-      - [Backend, Engineering, 600]
-      - [Sales, null, 800]
-  series:
-    - type: treemap
-      encode: {category: dept, value: budget, parent: parentDept}
-      fill: ["#5470c6", "#91cc75"]
-```
-
-**Sankey diagram**
-
-```yaml
-- elementId: c13
-  elementType: chart
-  bounds: [50, 80, 800, 420]
-  title: User Conversion Funnel
-  data:
-    cols: [from, to, users]
-    rows:
-      - [Ad campaign, Landing page, 10000]
-      - [Ad campaign, Direct search, 4000]
-      - [Landing page, Sign-up, 3000]
-      - [Landing page, Drop-off, 7000]
-      - [Sign-up, First order, 1200]
-      - [Direct search, First order, 2000]
-  series:
-    - type: sankey
-      encode: {source: from, target: to, flow: users}
-      nodeAlign: justify
-      fill: ["#5470c6", "#91cc75", "#fac858", "#ee6666", "#73c0de"]
-```
-
-**seriesDefaults + mixing: bar default width + line default smoothing**
-
-```yaml
-- elementId: c15
-  elementType: chart
-  bounds: [50, 80, 700, 420]
-  data:
-    cols: [month, sales, growth]
-    rows:
-      - [Jan, 120, 0.10]
-      - [Feb, 150, 0.25]
-      - [Mar, 180, 0.20]
-  yAxis:
-    - {title: Sales}
-    - {title: Growth rate, label: {numberFormat: "0%"}}
-  seriesDefaults:
-    bar:
-      fill: "#5470c6"
-    line:
-      smooth: true
-      width: 2
-      lineColor: "#ee6666"
-  barWidth: 0.6
-  series:
-    - type: bar
-      encode: {x: month, y: sales}
-      name: Sales
-    - type: line
-      encode: {x: month, y: growth}
-      name: Growth rate
-      yAxisIndex: 1
-```
-
-**Horizontal bar chart (category axis on the y side)**
-
-```yaml
-- elementId: c16
-  elementType: chart
-  bounds: [50, 80, 600, 360]
-  title: Headcount by Department
-  data:
-    cols: [dept, headcount]
-    rows:
-      - [Engineering, 120]
-      - [Product, 45]
-      - [Design, 30]
-      - [Operations, 60]
-  xAxis: {label: {numberFormat: "#,##0"}}
-  yAxis: {label: {fontSize: 12}}
-  series:
-    - type: bar
-      encode: {x: headcount, y: dept}
-      fill: "$primary"
-      dataLabels: {show: true}
 ```
 
 ---

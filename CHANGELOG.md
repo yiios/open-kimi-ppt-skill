@@ -4,6 +4,36 @@
 
 本项目遵循 [语义化版本](https://semver.org/lang/zh-CN/)。
 
+## [1.4.0] - 2026-12-01
+
+### 新增
+
+- **零 Python 纯 Node.js 统一 CLI**：覆盖全链路 `check`、`convert`、`export`、`screenshot`（别名 `images`）、`surgical prep/edit/verify`、`serve` 与 `install`
+- **纯 Node 视觉质检引擎（`screenshot`）**：基于内置离线 `editor/` 镜像 + Node 原生 CDP + 浏览器 Canvas，零 Python / 零 Pillow / 零 `agent-browser` / 零 `~/Downloads` 轮询；支持按页渲染（`-p`）、`png`/`jpg` 格式、`--scale`、总览图拼接（`overview.jpg`）、`--no-overview`、`.pptx` 渲染以及像素级差异对比（`--compare` / `--threshold` / `--diff-out`）
+- **高保真本地 PPTX 导出（`export`）**：
+  - 内置离线 Font Awesome 7 Free 图标解析（`elementType: icon`）
+  - 内置纯 JS TTF → 非压缩 EOT v2.2（`.fntdata`）编码器与本地字体嵌入（`--embed-fonts` / `--no-embed-fonts`）
+  - 含 `heatmap`/`sankey`/`treemap`/`sunburst` 图表或 LaTeX 公式的文稿自动切到本地离线浏览器桥接导出（支持 `--browser` 强制开启）
+  - 规范 `.kanva.pptd` 默认输出文件名（`<name>.kanva.pptd` → `<name>.pptx`）
+  - 原始 ZIP 重打包写入符合 `CT_Slide` 顺序的 `fade`/`none` 翻页切换并执行 OPC 完整性校验
+- **对齐 Kimi.app v3.2.30 技能与设计体系**：新增 12 类视觉设计体裁指南（`reference/design.md` 与 `reference/profiles/*.md`）、三层字体体系指南（系统字体 / 18 款预设 CDN 字体 / Google Fonts，`reference/fonts.md`）、更新 `SKILL.md` 两阶段校验质检工作流及 CLI / Surgical 参考手册
+- **PPTX 原位无损编辑（`surgical`）**：按 `p:sldIdLst` 放映顺序索引稳定段落 ID，保留 think-cell / `ppt/tags/` / `ppt/embeddings/` / `ppt/fonts/` 及未改动页原始 ZIP 字节不变；支持 `<a:br/>` 软换行行数校验、`<a:fld>` 自动字段保护、表格单元格索引、编辑锁、隐藏 `.before.pptx` 备份、`--merge-candidate` + `--manifest` 精确复放校验、`verify --self` OPC 校验，以及类 `prep.py` 可读输出（支持 `--json`）
+- **升级 PPTX → PPTD 转换（`convert`）**：严格遵循 `p:sldIdLst` 放映顺序，支持 `clrMap` 与色彩修饰符、页面/版式/母版背景继承、带填充形状+文本拆分、合并单元格（忽略 `hMerge`/`vMerge`）、`custGeom`、连接线箭头、演讲者备注与不支持特性预警
+- **升级 PPTD 校验（`check`）**：支持逗号分隔 `-s`/`--severity` 列表、更完整的 `background`/`customFonts`/`image`/`table`/`chart` 规则、可配置阈值的启发式排版预警（`TextOverflow`/`TextUnderFill`/`TextOcclusion`/`TextDrift`）以及扩展 `--level auto` 确定性修复
+- 安装后的 Skill 自带 `bin/`、`lib/`、`editor/`、patched WASM 和纯 JS Node 依赖，可离线执行全链路命令
+
+### 变更
+
+- 全链路 `check` / `convert` / `export` / `screenshot` / `surgical` 彻底移除 Python 运行时依赖
+- `export_pptx.py`、`export_images.py`、`convert_pptx.py`、`check_pptd.py` 统一作为兼容层，存在 Node 与 CLI 时自动转发到纯 Node CLI（同时保留原 Python 辅助函数兼容现有单测）
+- 本地离线编辑器放行预设 CDN 与 Google Fonts 字体资源、补全字体/图片 MIME 类型，同时继续拦截 Kimi 云端业务 API 与 Google Drive 请求
+- 逆向分析仅将 Kimi arm64 Rust CLI 作为开发期行为 oracle，不作为运行时依赖
+
+### 修复
+
+- 修复 `npx open-kimi-ppt-skill@latest install -y` 在 npm 将依赖提升（hoist）到父级 `node_modules` 时找不到运行时依赖导致安装失败的严重问题（改用 `createRequire(import.meta.url).resolve` 解析真实包路径）
+- 修复 `__pycache__` / `*.pyc` / `*.pyo` 泄漏进入 npm 发布包与已安装 Skill 目录的问题
+
 ## [1.3.0] - 2026-08-07
 
 ### 新增

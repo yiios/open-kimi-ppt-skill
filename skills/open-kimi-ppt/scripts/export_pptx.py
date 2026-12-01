@@ -1,14 +1,9 @@
 #!/usr/bin/env python3
-"""Export a PPTD project to PPTX.
+"""Compatibility entry point for exporting a PPTD project to PPTX.
 
-Default path (preferred): local patched official WASM writer
-  scripts/local-export/export-pptd.mjs --no-sign
-  → offline, no cookie, no signature API, no browser UI.
-
-Optional --browser path: local neo-ppt mirror via agent-browser
-  (same UI as `npx open-kimi-ppt-skill serve`, no www.kimi.com).
-
-Image QA (`export_images.py`) uses the same local editor host.
+Preferred path: delegates directly to the zero-Python Node.js CLI
+(`bin/open-kimi-ppt-skill.js export`). Legacy Python helpers remain intact
+below for backward compatibility and unit tests.
 """
 
 from __future__ import annotations
@@ -163,7 +158,10 @@ def ensure_pyyaml() -> Any:
     return yaml
 
 
-yaml = ensure_pyyaml()
+try:
+    import yaml  # type: ignore[import-not-found]
+except ImportError:
+    yaml = None
 
 
 def parse_version(output: str) -> Tuple[int, int, int]:
@@ -356,6 +354,9 @@ def find_manifest(source: Path) -> Path:
 
 
 def read_yaml_mapping(path: Path) -> Tuple[str, Dict[str, Any]]:
+    global yaml
+    if yaml is None:
+        yaml = ensure_pyyaml()
     text = path.read_text(encoding="utf-8")
     try:
         value = yaml.safe_load(text)
@@ -1046,8 +1047,49 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def find_node_cli() -> Optional[Path]:
+    here = Path(__file__).resolve()
+    candidates: List[Path] = []
+    if len(here.parents) > 1:
+        candidates.append(here.parents[1] / "bin" / "open-kimi-ppt-skill.js")
+    if len(here.parents) > 3:
+        candidates.append(here.parents[3] / "bin" / "open-kimi-ppt-skill.js")
+    for candidate in candidates:
+        if candidate.is_file():
+            return candidate
+    return None
+
+
+def delegate_to_node_cli(args: argparse.Namespace) -> Optional[int]:
+    if args.keep_browser_raw:
+        return None
+    node = shutil.which("node")
+    cli = find_node_cli()
+    if not node or cli is None:
+        return None
+    command = [
+        node,
+        str(cli),
+        "export",
+        str(args.input),
+        "--transition",
+        args.transition,
+    ]
+    if args.output is not None:
+        command.extend(["-o", str(args.output)])
+    command.append("--embed-fonts" if args.embed_fonts else "--no-embed-fonts")
+    if args.browser:
+        command.append("--browser")
+    if args.force:
+        command.append("--force")
+    return subprocess.call(command)
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
+    delegated = delegate_to_node_cli(args)
+    if delegated is not None:
+        return delegated
     try:
         manifest = find_manifest(args.input)
         output = args.output or manifest.with_suffix(".pptx")

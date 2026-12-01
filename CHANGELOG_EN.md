@@ -4,6 +4,36 @@
 
 This project follows [Semantic Versioning](https://semver.org/).
 
+## [1.4.0] - 2026-12-01
+
+### Added
+
+- **Zero-Python pure Node.js unified CLI**: full workflow coverage across `check`, `convert`, `export`, `screenshot` (alias `images`), `surgical prep/edit/verify`, `serve`, and `install`
+- **Pure-Node visual QA & screenshot engine (`screenshot`)**: drives the bundled offline `editor/` mirror over built-in Node CDP + browser Canvas with zero Python, zero Pillow, zero `agent-browser`, and zero `~/Downloads` polling; supports selective page rendering (`-p`), `png`/`jpg`, `--scale`, `overview.jpg` stitching, `--no-overview`, `.pptx` rendering, and pixel-diff comparison (`--compare` / `--threshold` / `--diff-out`)
+- **High-fidelity local PPTX export (`export`)**:
+  - Offline Font Awesome 7 Free icon resolver (`elementType: icon`)
+  - Pure-JS TTF → uncompressed Microsoft EOT v2.2 (`.fntdata`) encoder + local font embedding (`--embed-fonts` / `--no-embed-fonts`)
+  - Automatic routing through the local offline browser bridge when decks contain `heatmap`/`sankey`/`treemap`/`sunburst` charts or LaTeX formulas (or via `--browser`)
+  - Clean `.kanva.pptd` default output naming (`<name>.kanva.pptd` → `<name>.pptx`)
+  - Raw ZIP transition repacking enforcing strict `CT_Slide` child ordering plus OPC integrity verification
+- **Kimi.app v3.2.30 skill & design system alignment**: 12-genre visual design framework (`reference/design.md` + `reference/profiles/*.md`), 3-tier font guide (system fonts, 18 preset CDN fonts, Google Fonts in `reference/fonts.md`), updated two-stage validation/QA workflow in `SKILL.md`, and complete CLI/surgical docs
+- **Lossless in-place PPTX surgical editor (`surgical`)**: presentation-order (`p:sldIdLst`) stable paragraph IDs, byte-identical raw ZIP preservation for think-cell / `ppt/tags/` / `ppt/embeddings/` / `ppt/fonts/` and untouched slides, `<a:br/>` soft-break line-count enforcement, `<a:fld>` auto-field protection, table cell indexing, exclusive edit lock, hidden `.before.pptx` backup, `--merge-candidate` + `--manifest` exact replay verification, `verify --self` OPC validation, and human-readable `prep` output (with `--json`)
+- **Upgraded PPTX → PPTD converter (`convert`)**: `p:sldIdLst` presentation order, `clrMap` & color modifiers, slide/layout/master background inheritance, filled shape + text splitting, merged table cells (`hMerge`/`vMerge` omission), `custGeom`, connector arrows, speaker notes, and unsupported feature warnings
+- **Upgraded PPTD validator (`check`)**: comma-separated `-s`/`--severity` lists, expanded `background`/`customFonts`/`image`/`table`/`chart` checks, configurable heuristic layout warnings (`TextOverflow`, `TextUnderFill`, `TextOcclusion`, `TextDrift`), and expanded `--level auto` deterministic repairs
+- Installed skills bundle `bin/`, `lib/`, `editor/`, patched WASM, and pure-JS Node dependencies for fully self-contained offline execution
+
+### Changed
+
+- Removed Python runtime dependencies across `check`, `convert`, `export`, `screenshot`, and `surgical`
+- `export_pptx.py`, `export_images.py`, `convert_pptx.py`, and `check_pptd.py` now delegate cleanly to the Node CLI when Node is available while preserving legacy helper functions for backward compatibility
+- Local offline editor allows preset CDN / Google Font assets and serves full font/image MIME types while keeping Kimi cloud APIs and Google Drive blocked
+- The Kimi arm64 Rust CLI is used only as a dev-time behavior oracle, never as a runtime dependency
+
+### Fixed
+
+- Fixed `npx open-kimi-ppt-skill@latest install -y` failing when npm hoists runtime dependencies to a parent `node_modules` directory (now resolved via `createRequire(import.meta.url).resolve`)
+- Fixed `__pycache__`, `*.pyc`, and `*.pyo` leaking into the published npm tarball and installed skill directories
+
 ## [1.3.0] - 2026-08-07
 
 ### Added

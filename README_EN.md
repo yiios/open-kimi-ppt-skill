@@ -5,10 +5,12 @@
 [![npm version](https://img.shields.io/npm/v/open-kimi-ppt-skill)](https://www.npmjs.com/package/open-kimi-ppt-skill)
 [![node](https://img.shields.io/badge/node-%3E%3D18-brightgreen)](https://nodejs.org)
 
-An unofficial presentation skill for AI coding agents, reverse-engineered from Kimi Slides. It lets your agent create, edit, replicate, read, and export PPT/PPTX files. Each run produces two outputs by default: an editable PPTD project, and a PPTX with embedded fonts and fade page transitions. On-slide element animations and [preset themes](theme_EN.md) are supported, and a local in-browser PPTD editor is included for manual export. Works with Codex, Claude Code, Cursor, WorkBuddy, and any agent that supports the SKILL.md format.
+An unofficial presentation and visual-design skill for AI coding agents, reverse-engineered from Kimi Slides (aligned with Kimi.app v3.2.30). It lets your agent create, edit, replicate, visually QA, and export PPT/PPTX decks as well as 12 genres of editable visual design assets (posters, infographics, social media visuals, architecture/mechanism diagrams, resumes/documents, brand identity, product/e-commerce visuals, UI mockups, illustrations, invitations). Each presentation produces two outputs by default: an editable PPTD project and a PPTX with embedded fonts and fade page transitions (visual designs can export crisp high-res PNG/JPG directly). Supports on-slide element animations, [preset themes](theme_EN.md), lossless in-place surgical text editing for existing `.pptx` files (preserving think-cell and embedded Excel workbooks), and an offline local browser editor. Works with Codex, Claude Code, Cursor, WorkBuddy, and any agent that supports the SKILL.md format.
 
 > [!IMPORTANT]
 > This project is implemented by reverse-engineering the Kimi Slides skill, the PPTD format, and the frontend behavior and communication protocol of the publicly accessible web editor. It is not an official Kimi or Moonshot AI project and is not endorsed or supported by them. Public frontend resources and compatibility contracts used by this project may change without notice. Provided for learning and research purposes only.
+
+The full workflow (`check`, `convert`, `export`, `screenshot`, `surgical`, `serve`) runs in **zero-Python pure Node.js**. It never invokes Python, Pillow, `agent-browser`, or the Kimi App Rust native binary at runtime; the cross-platform toolchain relies only on OOXML ZIP/XML, YAML, offline WebAssembly, an offline Font Awesome 7 icon bundle, and local Chromium (needed only for screenshot QA and optional browser-bridged export).
 
 ## Install
 
@@ -59,6 +61,40 @@ npx open-kimi-ppt-skill@latest install --target ~/.codex/skills --target ~/.clau
 Run `npx open-kimi-ppt-skill@latest install -y` again to overwrite the local installation; if you originally used `--target` / `--all`, pass the same flags. Updating only replaces the skill files and does not touch PPTD / PPTX projects you already generated.
 
 ## Usage
+
+### Pure Node zero-Python core commands
+
+The installed skill bundles its Node CLI, offline editor mirror, patched WASM, and pure-JS runtime dependencies — Python is not required anywhere in the workflow:
+
+```bash
+CLI="$HOME/.agents/skills/open-kimi-ppt/bin/open-kimi-ppt-skill.js"
+
+# 1. Validate and deterministically auto-repair PPTD
+node "$CLI" check /path/to/deck --level auto
+node "$CLI" check /path/to/deck -p 1,3 -s MissingField,SrcNotFound
+
+# 2. Convert PPTX -> PPTD (follows p:sldIdLst presentation order, preserves themes/tables/charts/notes)
+node "$CLI" convert /path/to/input.pptx -o /path/to/pptd
+
+# 3. Render screenshots, overview sheet, and pixel diffs (pure Node CDP + browser Canvas, zero Python/Pillow)
+node "$CLI" screenshot /path/to/deck.pptd -o /path/to/deck/.qa-images --force
+node "$CLI" screenshot /path/to/deck.pptd -p 2,5 -o /path/to/deck/.qa-images --force
+node "$CLI" screenshot /path/to/poster.kanva.pptd -o /path/to/out --format png --no-overview --force
+node "$CLI" screenshot /path/to/deck.pptd -o /path/to/out --compare /path/to/ref --threshold 0.02 --diff-out /path/to/diff --force
+
+# 4. Offline PPTX export (offline FA7 icons + EOT font embedding + fade transitions + OPC check)
+node "$CLI" export /path/to/deck.pptd -o /path/to/deck.pptx --force
+node "$CLI" export /path/to/deck.pptd -o /path/to/deck.pptx --transition none --no-embed-fonts --force
+
+# 5. Lossless in-place surgical text edits on existing .pptx (preserves think-cell, embedded Excel, fonts, untouched ZIP bytes)
+node "$CLI" surgical prep /path/to/report.pptx [--slide 4] [--json]
+node "$CLI" surgical edit /path/to/report.pptx --ops /path/to/ops.json --dry-run
+node "$CLI" surgical edit /path/to/report.pptx --ops /path/to/ops.json
+node "$CLI" surgical verify --self /path/to/report.pptx
+node "$CLI" surgical verify --before /path/to/.report.pptx.before.pptx --after /path/to/report.pptx
+```
+
+Legacy Python script entry points (`check_pptd.py`, `convert_pptx.py`, `export_pptx.py`, `export_images.py`) remain as compatibility shims that automatically delegate to the Node CLI above when Node is present.
 
 ### Generate a presentation with your agent
 
@@ -121,30 +157,24 @@ npx open-kimi-ppt-skill serve --port 56000
 
 Writable folder access requires a Chromium-based browser with the File System Access API. Other browsers fall back to read-only folder upload. Press `Ctrl+C` to stop the server.
 
-### Windows: a persistent debug browser
+### Browser discovery & custom Chromium (`screenshot` / `--browser`)
 
-Only needed for **visual QA** (`export_images.py`) or the **`--browser` PPTX fallback**. Default local WASM export does not start a browser.
+Standard `check`, `convert`, `surgical`, and default local WASM `export` need **Node.js 18+ only** and never launch a browser. A local Chromium-based browser (Chrome / Edge / Chromium) is only needed for visual QA (`screenshot`), poster image rendering, or `--browser` PPTX export (auto-triggered when a deck uses `heatmap`/`sankey`/`treemap`/`sunburst` charts or LaTeX formulas).
 
-On Windows, the browser path automatically starts a **persistent debug browser**. This is by design, not a stray process:
-
-- **Why it's needed**: agent-browser cannot launch Chrome by itself on Windows (the Chrome launcher hands off to a child process and exits immediately, which is misread as a crash), so the export drives an externally started browser instead.
-- **What it is**: your installed Chrome (falling back to Edge), launched with `--remote-debugging-port` (default `9337`) and a dedicated profile at `%TEMP%\okp-cdp-profile`, with the window positioned off-screen so it stays out of the way.
-- **Why it persists**: the instance intentionally keeps running after the export. Relaunching with the same profile joins the existing browser, so repeated exports reuse one instance instead of piling up processes — the design goal is "at most one, reused forever". To get rid of it, just kill the browser process; the next export starts a fresh one.
-- **Take full control**: start your own browser with `--remote-debugging-port=<port>` and set the `AGENT_BROWSER_CDP` environment variable to that port; the script prefers your instance.
-
-macOS and Linux are unaffected.
+- The built-in pure-Node CDP engine automatically discovers and launches headless Chrome / Edge / Chromium on macOS, Linux, and Windows — no Python or `agent-browser` required.
+- To point to a specific browser binary, set `CHROME_PATH`; to attach to a browser you launched yourself with `--remote-debugging-port=<port>`, set `AGENT_BROWSER_CDP=<port>`.
 
 ## Features
 
-- PPTD generation: let your agent generate complete, editable PPTD projects, from scratch, with style transfer, template reuse, or replication from images/PDFs.
-- Preset themes: ~30 official-style design systems you can name to apply; full list with previews in [theme_EN.md](theme_EN.md).
-- Element animations: off by default. Add `Require element entrance animations` to the prompt and the agent picks suitable on-slide effects per page.
-- PPTX generation: a matching PPTX is produced by default, with fonts embedded and fade page transitions written automatically (separate from on-slide element animations).
-- Visual QA: with a multimodal model, the skill exports every page as an image, stitches them into an overview sheet, and checks each page (distortion, occlusion, out-of-bounds elements, contrast, layout consistency, text overflow) before PPTX export, fixing and re-checking until every page passes.
-- Online editing: view and edit local PPTD projects in a browser, with autosave and configurable slide transitions.
-- Manual export: export PPTX manually from the editor at any time.
-- Format conversion: convert existing PPTX files to PPTD for further editing.
-- Secure by design: local editing only reads and writes project directories explicitly authorized by the user.
+- **Zero-Python pure Node toolchain**: `check`, `convert`, `export`, `screenshot`, `surgical`, and `serve` run on macOS, Linux, and Windows with Node.js 18+ only — no Python, Pillow, `agent-browser`, or Kimi App native binary.
+- **12-genre visual design system**: aligned with Kimi.app v3.2.30, supporting editable `.kanva.pptd` posters, infographics, social media covers/carousels, architecture/mechanism diagrams, documents/resumes, brand identity, product/e-commerce visuals, UI mockups, illustrations, and invitations, exporting directly to high-res PNG/JPG or PPTX.
+- **3-tier font system & offline icons**: system fonts + 18 preset CDN fonts + Google Fonts; local WASM export bundles an offline Font Awesome 7 Free icon resolver and pure-JS EOT (`.fntdata`) font embedding.
+- **High-fidelity PPTX export**: offline patched WASM export with `CT_Slide`-compliant fade transitions and OPC integrity verification; decks containing `heatmap`/`sankey`/`treemap`/`sunburst` charts or LaTeX formulas automatically route through the local offline browser bridge.
+- **Pure-Node visual QA (`screenshot`)**: drives the bundled offline neo-ppt mirror over built-in CDP + browser Canvas with zero `~/Downloads` polling; supports selective page rendering (`-p`), `overview.jpg` stitching, `--no-overview`, `.pptx` rendering, and pixel-level diffing (`--compare`).
+- **Lossless in-place PPTX surgical editing (`surgical`)**: edits localized text on existing `.pptx` files in `p:sldIdLst` presentation order while keeping think-cell tags, embedded Excel workbooks, embedded fonts, and untouched slides byte-identical at the raw ZIP entry level, with soft-break protection, auto-field rejection, edit locking, hidden backups, and manifest replay verification.
+- **Validation & PPTX conversion**: `check` covers 14+ diagnostic categories, heuristic text layout warnings, and `--level auto` deterministic repairs; `convert` preserves presentation order, `clrMap` color transforms, master/layout backgrounds, merged tables, custom geometries, connector arrows, charts, and speaker notes.
+- **Preset themes & element animations**: ~30 official-style presets invoked only when named (see [theme_EN.md](theme_EN.md)); add `Require element entrance animations` to enable staged on-slide animations.
+- **Online editor & secure boundaries**: edit local PPTD projects in the browser with autosave, strictly scoped to user-authorized folders.
 
 ## Why open-kimi-ppt
 
@@ -224,7 +254,7 @@ deck/
 - The browser reads a complete PPTD project directory only after explicit user authorization.
 - Save callbacks may only modify `.pptd` and `.page` files; absolute paths and `..` traversal are rejected.
 - Default editing and PPTX/image export use the local neo-ppt mirror plus patched WASM and do **not** depend on `www.kimi.com`. Remote images or fonts referenced by the deck may still be fetched from their hosts.
-- Visual QA (`export_images.py`) and `--browser` drive that same local editor (Chromium required) and no longer hit the public Kimi site.
+- Visual QA (`screenshot`) and `--browser` export drive that same local offline editor via pure-Node CDP (local Chromium/Chrome/Edge required) and never hit the public Kimi site; legacy `export_pptx.py` / `export_images.py` act as thin forwarding shims.
 - This project does not provide or inject Kimi login tokens and does not access private Kimi documents.
 
 ## Local development
